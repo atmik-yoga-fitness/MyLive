@@ -94,7 +94,7 @@ class MainActivity : Activity() {
 
     private val gold = 0xFFD4AF37.toInt()
     private val cream = 0xFFF5E6B8.toInt()
-    private lateinit var overlay: LinearLayout
+    private lateinit var demoBox: LinearLayout
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     private fun button(text: String, primary: Boolean = false, action: () -> Unit) = Button(this).apply {
@@ -117,16 +117,16 @@ class MainActivity : Activity() {
 
     /** A private picture of how the live may look. Nothing is sent anywhere. */
     private fun demo(kind: Int) {
-        overlay.removeAllViews()
-        overlay.visibility = if (kind < 0) android.view.View.GONE else android.view.View.VISIBLE
+        demoBox.removeAllViews()
+        demoBox.visibility = if (kind < 0) android.view.View.GONE else android.view.View.VISIBLE
         if (kind < 0) return
         val top = listOf("● LIVE   YouTube style", "Your Page  ● LIVE   Facebook style", "◯ your_name  LIVE  👁 1   Instagram style")[kind]
         val bottom = listOf("Your live title\n1 watching    👍   👎   ↗ Share\nChat…",
             "Your live title\n👍 Like    💬 Comment    ↗ Share", "Add a comment…      ♡    ✈")[kind]
         fun bar(t: String) = label(t, 16f).apply { setTextColor(-1); setBackgroundColor(0xAA000000.toInt()); setPadding(dp(16), dp(12), dp(72), dp(12)) }
-        overlay.addView(bar("$top\nDEMO: only on this tablet"), LinearLayout.LayoutParams(-1, -2))
-        overlay.addView(android.view.View(this), LinearLayout.LayoutParams(-1, 0, 1f))
-        overlay.addView(bar(bottom), LinearLayout.LayoutParams(-1, -2))
+        demoBox.addView(bar("$top\nDEMO: only on this tablet"), LinearLayout.LayoutParams(-1, -2))
+        demoBox.addView(android.view.View(this), LinearLayout.LayoutParams(-1, 0, 1f))
+        demoBox.addView(bar(bottom), LinearLayout.LayoutParams(-1, -2))
     }
 
     private fun key(i: Int, page: String) {
@@ -243,10 +243,10 @@ class MainActivity : Activity() {
             addView(status); addView(liveButton); addView(tabs); pages.forEach { addView(it) }
         }
         val panel = ScrollView(this).apply { addView(side); setBackgroundColor(0xFF0E0D11.toInt()) }
-        overlay = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = android.view.View.GONE }
+        demoBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = android.view.View.GONE }
         val menu = button("☰", true) { panel.visibility = if (panel.visibility == android.view.View.GONE) android.view.View.VISIBLE else android.view.View.GONE }
         val stage = android.widget.FrameLayout(this).apply {
-            addView(preview, -1, -1); addView(overlay, -1, -1)
+            addView(preview, -1, -1); addView(demoBox, -1, -1)
             addView(menu, android.widget.FrameLayout.LayoutParams(dp(48), dp(48), android.view.Gravity.TOP or android.view.Gravity.END).apply { setMargins(dp(10), dp(10), dp(10), dp(10)) })
         }
         setContentView(LinearLayout(this).apply {
