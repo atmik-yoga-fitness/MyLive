@@ -60,6 +60,7 @@ object PhoneSound : TeeAudioProcessor.AudioBufferSink {
     private var pos = 0.0
     private var lastL: Short = 0
     private var lastR: Short = 0
+    @Volatile var heard = 0L
     fun renderers(context: Context) = object : DefaultRenderersFactory(context) {
         override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
             DefaultAudioSink.Builder(context).setAudioProcessors(arrayOf<AudioProcessor>(TeeAudioProcessor(PhoneSound))).build()
@@ -74,6 +75,7 @@ object PhoneSound : TeeAudioProcessor.AudioBufferSink {
         synchronized(queue) {
             for (f in 0 until data.remaining() / channels) {
                 val l = data.get(f * channels)
+                if (l > 1500 || l < -1500) heard = android.os.SystemClock.elapsedRealtime()
                 val r = if (channels > 1) data.get(f * channels + 1) else l
                 while (pos < 1.0) {
                     queue.add((lastL + (l - lastL) * pos).toInt().toShort())
