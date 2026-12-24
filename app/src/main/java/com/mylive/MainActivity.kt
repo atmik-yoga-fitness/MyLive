@@ -68,20 +68,65 @@ class MainActivity : Activity() {
             2 -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             else -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
         }
-        input.setText(initial)
-        AlertDialog.Builder(this).setTitle(title).setView(input).setCancelable(kind != 1)
-            .setPositiveButton("SAVE") { _, _ -> done(input.text.toString().trim()) }.show()
+        input.setText(initial); input.setSelection(input.text.length)
+        input.hint = listOf("Type or paste here", "PIN", "Paste your key here")[kind]
+        input.textSize = 18f; input.setTextColor(cream); input.setHintTextColor(0x80F5E6B8.toInt())
+        input.background = shape(0xFF0E0D11.toInt(), 0xFF17161A.toInt()).apply { cornerRadius = dp(14).toFloat(); setStroke(dp(2), gold) }
+        input.setPadding(dp(18), dp(16), dp(18), dp(16))
+        input.imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE or android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(24), dp(16), dp(24), dp(4)); addView(input, -1, -2) }
+        if (kind != 0) box.addView(CheckBox(this).apply {
+            text = "Show what I type"; setTextColor(cream)
+            setOnCheckedChangeListener { _, on ->
+                input.transformationMethod = if (on) null else android.text.method.PasswordTransformationMethod.getInstance()
+                input.setSelection(input.text.length)
+            }
+        })
+        val dialog = AlertDialog.Builder(this).setTitle(title).setView(box).setCancelable(kind != 1)
+            .setPositiveButton("SAVE") { _, _ -> done(input.text.toString().trim()) }.create()
+        input.setOnEditorActionListener { _, _, _ -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick(); true }
+        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        dialog.show(); input.requestFocus()
     }
 
     private fun shape(vararg colors: Int) = android.graphics.drawable.GradientDrawable(
         android.graphics.drawable.GradientDrawable.Orientation.TL_BR, colors).apply { cornerRadius = 36f }
 
-    private fun button(text: String, color: String = "#7C3AED", action: () -> Unit) = Button(this).apply {
-        this.text = text; isAllCaps = false; textSize = 16f; setTextColor(-1)
-        val c = android.graphics.Color.parseColor(color)
-        background = shape(c, c)
-        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(12, 8, 12, 8) }
+    private val gold = 0xFFD4AF37.toInt()
+    private val cream = 0xFFF5E6B8.toInt()
+    private lateinit var overlay: LinearLayout
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun button(text: String, primary: Boolean = false, action: () -> Unit) = Button(this).apply {
+        this.text = text; isAllCaps = false; textSize = 14f; minHeight = dp(48)
+        setTextColor(if (primary) 0xFF141210.toInt() else cream)
+        background = (if (primary) shape(0xFFF7E08A.toInt(), gold, 0xFFA67C1B.toInt()) else shape(0xFF211F25.toInt(), 0xFF17161A.toInt()))
+            .apply { cornerRadius = dp(12).toFloat(); if (!primary) setStroke(dp(1), 0x66D4AF37) }
+        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(4), 0, dp(4)) }
         setOnClickListener { action() }
+    }
+
+    private fun label(text: String, size: Float = 14f) = TextView(this).apply {
+        this.text = text; textSize = size; setTextColor(cream); setPadding(dp(4), dp(10), dp(4), dp(4))
+    }
+
+    private fun page(title: String, vararg views: android.view.View) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL; visibility = android.view.View.GONE
+        addView(label(title, 17f)); views.forEach { addView(it) }
+    }
+
+    /** A private picture of how the live may look. Nothing is sent anywhere. */
+    private fun demo(kind: Int) {
+        overlay.removeAllViews()
+        overlay.visibility = if (kind < 0) android.view.View.GONE else android.view.View.VISIBLE
+        if (kind < 0) return
+        val top = listOf("● LIVE   YouTube style", "Your Page  ● LIVE   Facebook style", "◯ your_name  LIVE  👁 1   Instagram style")[kind]
+        val bottom = listOf("Your live title\n1 watching    👍   👎   ↗ Share\nChat…",
+            "Your live title\n👍 Like    💬 Comment    ↗ Share", "Add a comment…      ♡    ✈")[kind]
+        fun bar(t: String) = label(t, 16f).apply { setTextColor(-1); setBackgroundColor(0xAA000000.toInt()); setPadding(dp(16), dp(12), dp(72), dp(12)) }
+        overlay.addView(bar("$top\nDEMO: only on this tablet"), LinearLayout.LayoutParams(-1, -2))
+        overlay.addView(android.view.View(this), LinearLayout.LayoutParams(-1, 0, 1f))
+        overlay.addView(bar(bottom), LinearLayout.LayoutParams(-1, -2))
     }
 
     private fun key(i: Int, page: String) {
@@ -158,44 +203,58 @@ class MainActivity : Activity() {
             Toast.makeText(this, "This tablet could not start the video encoder", Toast.LENGTH_LONG).show(); finish(); return
         }
         val preview = SurfaceView(this)
-        status = TextView(this).apply { textSize = 18f; setTextColor(-1); background = shape(0xFF0EA5E9.toInt(), 0xFF6D28D9.toInt()); setPadding(16, 16, 16, 16) }
-        liveButton = button("GO LIVE", "#E11D48") { if (phase == "idle") goLive() else confirmEnd() }
-        setupButtons = listOf(
-            button(if (vertical) "Shape: VERTICAL (tap to change)" else "Shape: HORIZONTAL (tap to change)", "#DB2777") {
-                prefs.edit().putBoolean("vertical", !vertical).apply(); recreate() },
-            button("📷 Scan iPhone QR", "#059669") { scanQr() },
-            button("iPhone address", "#2563EB") { phoneAddress() },
-            button("Find iPhone automatically", "#2563EB") { findPhone() },
-            button("YouTube key", "#DC2626") { key(0, "https://studio.youtube.com/channel/UC/livestreaming") },
-            button("Facebook key", "#1D4ED8") { key(1, "https://www.facebook.com/live/producer") },
-            button("Instagram address + key", "#C026D3") {
+        status = label("", 14f).apply { background = shape(0xFF1C1A20.toInt(), 0xFF121115.toInt()).apply { setStroke(dp(1), gold) }; setPadding(dp(14), dp(10), dp(14), dp(10)) }
+        liveButton = button("GO LIVE", true) { if (phase == "idle") goLive() else confirmEnd() }.apply { textSize = 20f; minHeight = dp(60) }
+        val shapeButton = button(if (vertical) "Shape: Vertical (change)" else "Shape: Horizontal (change)") { prefs.edit().putBoolean("vertical", !vertical).apply(); recreate() }
+        val connect = listOf(button("Scan iPhone QR") { scanQr() }, button("Find iPhone automatically") { findPhone() }, button("Type iPhone address") { phoneAddress() })
+        val accounts = listOf(button("YouTube key") { key(0, "https://studio.youtube.com/channel/UC/livestreaming") },
+            button("Facebook key") { key(1, "https://www.facebook.com/live/producer") },
+            button("Instagram URL + key") {
                 ask("Paste Instagram stream URL", 0, prefs.getString("igurl", "").orEmpty()) { url ->
                     ask("Paste Instagram stream key (empty = skip)", 2) { prefs.edit().putString("igurl", url).putString("key2", it).apply() }
                 }
-            },
-            button("Choose intro", "#0D9488") { pick(10) },
-            button("Choose outro", "#0D9488") { pick(11) },
-            button("Choose music file (optional)", "#0D9488") { pick(12) })
+            })
+        val videos = listOf(button("Choose intro") { pick(10) }, button("Choose outro") { pick(11) }, button("Choose music file") { pick(12) })
+        setupButtons = listOf(shapeButton) + connect + accounts + videos
+        val pages = listOf(
+            page("Camera", shapeButton, *connect.toTypedArray(), label("Videos and music"), *videos.toTypedArray()),
+            page("Accounts", *accounts.toTypedArray()),
+            page("Sound", button("Mute / unmute all") { Levels.muted = !Levels.muted; show() },
+                slider("iPhone (voice + speaker music)", Levels.phone, "phoneVol") { Levels.phone = it },
+                slider("Tablet / earbud mic", Levels.voice, "voice") { Levels.voice = it },
+                slider("Music file", Levels.music, "musicVol") { Levels.music = it },
+                button("Earbud mic on / off") { earbud() }),
+            page("Private demo", button("YouTube look") { demo(0) }, button("Facebook look") { demo(1) },
+                button("Instagram look") { demo(2) }, button("Close demo") { demo(-1) },
+                label("Watch a real live"), button("Open YouTube") { watch("https://studio.youtube.com") },
+                button("Open Facebook") { watch("https://www.facebook.com/live/producer") },
+                button("Open Instagram") { watch("https://www.instagram.com") }),
+            page("Help", button("Setup guide") { guide() }, button("Check for update") { update() }))
+        fun open(n: Int) = pages.forEachIndexed { i, p -> p.visibility = if (i == n) android.view.View.VISIBLE else android.view.View.GONE }
+        val tabs = LinearLayout(this).apply {
+            listOf("📷", "🔑", "🎚", "▶", "⚙").forEachIndexed { i, icon ->
+                addView(button(icon) { open(i) }, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(2), dp(6), dp(2), dp(2)) })
+            }
+        }
+        open(0)
         val side = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; setPadding(12, 12, 12, 12)
-            addView(status); addView(liveButton, -1, 180); setupButtons.forEach { addView(it) }
-            addView(button("Mute / unmute all sound", "#EA580C") { Levels.muted = !Levels.muted; show() })
-            addView(slider("iPhone sound (voice + speaker music)", Levels.phone, "phoneVol") { Levels.phone = it })
-            addView(slider("Tablet / earbud mic", Levels.voice, "voice") { Levels.voice = it })
-            addView(slider("Music file", Levels.music, "musicVol") { Levels.music = it })
-            addView(button("Earbud mic on / off") { earbud() })
-            addView(button("Setup guide", "#CA8A04") { guide() })
-            addView(button("Update app", "#16A34A") { update() })
-            addView(button("Watch YouTube", "#475569") { watch("https://studio.youtube.com") })
-            addView(button("Watch Facebook", "#475569") { watch("https://www.facebook.com/live/producer") })
-            addView(button("Watch Instagram", "#475569") { watch("https://www.instagram.com") })
+            orientation = LinearLayout.VERTICAL; setPadding(dp(12), dp(12), dp(12), dp(12))
+            addView(label("MY LIVE  •  STUDIO", 20f).apply { setTextColor(gold); letterSpacing = 0.12f })
+            addView(status); addView(liveButton); addView(tabs); pages.forEach { addView(it) }
+        }
+        val panel = ScrollView(this).apply { addView(side); setBackgroundColor(0xFF0E0D11.toInt()) }
+        overlay = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = android.view.View.GONE }
+        val menu = button("☰", true) { panel.visibility = if (panel.visibility == android.view.View.GONE) android.view.View.VISIBLE else android.view.View.GONE }
+        val stage = android.widget.FrameLayout(this).apply {
+            addView(preview, -1, -1); addView(overlay, -1, -1)
+            addView(menu, android.widget.FrameLayout.LayoutParams(dp(48), dp(48), android.view.Gravity.TOP or android.view.Gravity.END).apply { setMargins(dp(10), dp(10), dp(10), dp(10)) })
         }
         setContentView(LinearLayout(this).apply {
             orientation = if (vertical) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
-            background = shape(0xFF1E1B4B.toInt(), 0xFF4A044E.toInt())
+            setBackgroundColor(0xFF000000.toInt())
             val w = if (vertical) -1 else 0; val h = if (vertical) 0 else -1
-            addView(preview, LinearLayout.LayoutParams(w, h, if (vertical) 1f else 2f))
-            addView(ScrollView(this@MainActivity).apply { addView(side) }, LinearLayout.LayoutParams(w, h, 1f))
+            addView(stage, LinearLayout.LayoutParams(w, h, if (vertical) 1.3f else 2.4f))
+            addView(panel, LinearLayout.LayoutParams(w, h, 1f))
         })
         stream.startPreview(preview, true)
         camera()
@@ -206,7 +265,7 @@ class MainActivity : Activity() {
     private fun show() {
         status.text = "Now: $phase${if (Levels.muted) " (VOICE MUTED)" else ""}\nYouTube: ${states[0]}\nFacebook: ${states[1]}\nInstagram: ${states[2]}"
         liveButton.text = when (phase) { "idle" -> "GO LIVE"; "outro" -> "STOP NOW"; else -> "END LIVE" }
-        setupButtons.forEach { it.isEnabled = phase == "idle" }
+        setupButtons.forEach { it.isEnabled = phase == "idle"; it.alpha = if (phase == "idle") 1f else 0.4f }
     }
 
     private fun pick(code: Int) {
@@ -252,9 +311,10 @@ class MainActivity : Activity() {
 
     private fun slider(label: String, start: Float, save: String, set: (Float) -> Unit) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        addView(TextView(context).apply { text = label; setTextColor(-1) })
+        addView(TextView(context).apply { text = label; setTextColor(cream) })
         addView(SeekBar(context).apply {
             max = 200; progress = (start * 100).toInt()
+            progressTintList = android.content.res.ColorStateList.valueOf(gold); thumbTintList = progressTintList
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(bar: SeekBar, value: Int, user: Boolean) = set(value / 100f)
                 override fun onStartTrackingTouch(bar: SeekBar) {}
@@ -335,6 +395,15 @@ class MainActivity : Activity() {
     private fun goLive() {
         active = listOf(0, 1, 2).filter { !prefs.getString("key$it", "").isNullOrEmpty() }
         if (active.isEmpty()) { Toast.makeText(this, "Add a stream key first", Toast.LENGTH_LONG).show(); return }
+        val where = active.joinToString { listOf("YouTube", "Facebook", "Instagram")[it] }
+        AlertDialog.Builder(this).setTitle("Ready to go live?").setMessage("Going to: $where")
+            .setPositiveButton("GO LIVE NOW") { _, _ -> if (phase == "idle") startLive() }
+            .setNeutralButton("See demo first") { _, _ -> demo(active.first()) }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    private fun startLive() {
+        demo(-1)
         introRestarted = false
         phase = "intro"
         if (!play("intro") { if (phase == "intro") { camera(); phase = "live"; show() } }) phase = "live"

@@ -2,7 +2,7 @@ plugins { id("com.android.application") }
 android {
   namespace = "com.mylive"
   compileSdk = 36
-  defaultConfig { applicationId = "com.mylive"; minSdk = 26; targetSdk = 35; versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt() + 1; versionName = "4.1"
+  defaultConfig { applicationId = "com.mylive"; minSdk = 26; targetSdk = 35; versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt() + 1; versionName = "1.1"
     buildConfigField("String", "REPO", "\"${System.getenv("GITHUB_REPOSITORY") ?: ""}\"")
   }
   buildFeatures { buildConfig = true }
