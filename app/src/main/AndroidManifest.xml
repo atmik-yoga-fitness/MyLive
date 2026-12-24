@@ -2,8 +2,9 @@
   <uses-permission android:name="android.permission.INTERNET"/>
   <uses-permission android:name="android.permission.CAMERA"/>
   <uses-permission android:name="android.permission.RECORD_AUDIO"/>
-  <application android:label="My Live" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar">
-    <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="landscape"
+  <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+  <application android:icon="@drawable/icon" android:label="My Live" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar">
+    <activity android:name=".MainActivity" android:exported="true"
       android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize">
       <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
     </activity>

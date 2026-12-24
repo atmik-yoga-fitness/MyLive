@@ -21,6 +21,8 @@ import com.pedro.library.multiple.MultiStream
 import com.pedro.library.multiple.MultiType
 
 class MainActivity : Activity() {
+    companion object { private var unlocked = false }
+    private val vertical get() = prefs.getBoolean("vertical", false)
     private lateinit var stream: MultiStream
     private lateinit var status: TextView
     private lateinit var liveButton: Button
@@ -46,66 +48,159 @@ class MainActivity : Activity() {
         if (results.isNotEmpty() && results.all { it == PackageManager.PERMISSION_GRANTED }) askPin() else finish()
     }
 
+    private fun hash(pin: String) = java.security.MessageDigest.getInstance("SHA-256")
+        .digest("mylive:$pin".toByteArray()).joinToString("") { "%02x".format(it) }
+
     private fun askPin() {
+        if (unlocked) { build(); return }
         val saved = prefs.getString("pin", null)
-        ask(if (saved == null) "Create a PIN (4 digits or more)" else "Enter your PIN", true) { pin ->
-            when {
-                saved == null && pin.length >= 4 -> { prefs.edit().putString("pin", pin).apply(); build() }
-                saved == pin -> build()
-                else -> askPin()
-            }
+        ask(if (saved == null) "Create a PIN (4 digits or more)" else "Enter your PIN", 1) { pin ->
+            val ok = if (saved == null) pin.length >= 4 else saved == hash(pin) || saved == pin
+            if (ok) { prefs.edit().putString("pin", hash(pin)).apply(); unlocked = true; build() } else askPin()
         }
     }
 
-    private fun ask(title: String, secret: Boolean, done: (String) -> Unit) {
+    /** kind: 0 = text, 1 = PIN, 2 = hidden key */
+    private fun ask(title: String, kind: Int, initial: String = "", done: (String) -> Unit) {
         val input = EditText(this)
-        if (secret) input.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
-        AlertDialog.Builder(this).setTitle(title).setView(input).setCancelable(false)
-            .setPositiveButton("OK") { _, _ -> done(input.text.toString().trim()) }.show()
+        input.inputType = when (kind) {
+            1 -> InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            2 -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            else -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        }
+        input.setText(initial)
+        AlertDialog.Builder(this).setTitle(title).setView(input).setCancelable(kind != 1)
+            .setPositiveButton("SAVE") { _, _ -> done(input.text.toString().trim()) }.show()
     }
 
-    private fun button(text: String, action: () -> Unit) = Button(this).apply { this.text = text; setOnClickListener { action() } }
+    private fun shape(vararg colors: Int) = android.graphics.drawable.GradientDrawable(
+        android.graphics.drawable.GradientDrawable.Orientation.TL_BR, colors).apply { cornerRadius = 36f }
+
+    private fun button(text: String, color: String = "#7C3AED", action: () -> Unit) = Button(this).apply {
+        this.text = text; isAllCaps = false; textSize = 16f; setTextColor(-1)
+        val c = android.graphics.Color.parseColor(color)
+        background = shape(c, c)
+        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(12, 8, 12, 8) }
+        setOnClickListener { action() }
+    }
+
+    private fun key(i: Int, page: String) {
+        AlertDialog.Builder(this).setTitle("${names[i]} stream key (one time)")
+            .setMessage("1. Tap OPEN PAGE and copy the stream key.\n2. Come back and tap PASTE.")
+            .setPositiveButton("PASTE") { _, _ ->
+                val clip = getSystemService(android.content.ClipboardManager::class.java).primaryClip
+                val text = clip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim().orEmpty()
+                if (text.length < 8 || text.contains(' ') || text.startsWith("http")) toast("That is not a stream key. Copy it again")
+                else { prefs.edit().putString("key$i", text).apply(); toast("${names[i]} key saved") }
+            }
+            .setNeutralButton("OPEN PAGE") { _, _ -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(page))) }
+            .setNegativeButton("TYPE IT") { _, _ -> ask("${names[i]} key (empty = skip)", 2) { prefs.edit().putString("key$i", it).apply() } }
+            .show()
+    }
+
+    private fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+
+    private fun phoneAddress() = ask("iPhone address (type once, e.g. 192.168.1.20)", 0, prefs.getString("phone", "").orEmpty()) {
+        val url = if (it.isEmpty() || it.startsWith("rtsp://")) it else "rtsp://admin:admin@$it:8554/live"
+        prefs.edit().putString("phone", url).apply(); Levels.voice = if (url.isEmpty()) 1f else 0f; recreate()
+    }
+
+    private fun scanQr() {
+        com.google.mlkit.vision.codescanner.GmsBarcodeScanning.getClient(this).startScan()
+            .addOnSuccessListener { code ->
+                val text = code.rawValue.orEmpty()
+                val link = Regex("rtsp://[^\\s\"'<>]+").find(text)?.value
+                val ip = Regex("(?:\\d{1,3}\\.){3}\\d{1,3}").find(text)?.value
+                val url = link ?: ip?.let { "rtsp://admin:admin@$it:8554/live" }
+                if (url == null) { toast("This QR has no address. Searching the Wi-Fi instead"); findPhone() }
+                else { prefs.edit().putString("phone", url).apply(); recreate() }
+            }
+            .addOnFailureListener { toast("Scanner not ready. Check internet and try again") }
+    }
+
+    /** If the iPhone got a new IP number, search this Wi-Fi and save the new one. */
+    private fun findPhone() {
+        val saved = prefs.getString("phone", "").orEmpty()
+        val url = saved.ifEmpty { "rtsp://admin:admin@0.0.0.0:8554/live" }
+        Thread {
+            try {
+                val uri = java.net.URI(url)
+                val host = uri.host ?: return@Thread
+                val port = if (uri.port > 0) uri.port else 554
+                fun open(ip: String) = try { java.net.Socket().use { it.connect(java.net.InetSocketAddress(ip, port), 700) }; true } catch (e: Exception) { false }
+                if (open(host)) return@Thread
+                val mine = java.net.NetworkInterface.getNetworkInterfaces().toList()
+                    .filter { it.name.startsWith("wlan") || it.name.startsWith("ap") }
+                    .flatMap { it.inetAddresses.toList() }
+                    .firstOrNull { it is java.net.Inet4Address && it.isSiteLocalAddress }?.hostAddress ?: return@Thread
+                val pool = java.util.concurrent.Executors.newFixedThreadPool(40)
+                val found = (1..254).map { n -> mine.substringBeforeLast('.') + ".$n" }
+                    .map { ip -> pool.submit<String?> { if (open(ip)) ip else null } }.mapNotNull { it.get() }
+                pool.shutdown()
+                runOnUiThread {
+                    if (found.size == 1 && phase == "idle") {
+                        prefs.edit().putString("phone", url.replace("@$host", "@${found[0]}").replace("//$host", "//${found[0]}")).apply()
+                        toast("iPhone connected"); if (saved.isEmpty()) recreate() else camera()
+                    } else if (found.isEmpty() && saved.isNotEmpty()) toast("iPhone not found. Open IP Camera Lite on it")
+                }
+            } catch (e: Exception) { runOnUiThread { toast("iPhone search failed: ${e.message}") } }
+        }.start()
+    }
 
     private fun build() {
+        requestedOrientation = if (vertical) android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        Levels.voice = prefs.getFloat("voice", if (prefs.getString("phone", "").isNullOrEmpty()) 1f else 0f)
+        Levels.phone = prefs.getFloat("phoneVol", 1f)
+        Levels.music = prefs.getFloat("musicVol", 0.3f)
         stream = MultiStream(this, arrayOf(checker(0), checker(1), checker(2)), null, null, null)
-        if (!stream.prepareVideo(1280, 720, 2_500_000) || !stream.prepareAudio(48000, true, 128_000)) {
+        if (!stream.prepareVideo(1280, 720, 2_500_000, rotation = if (vertical) 90 else 0) || !stream.prepareAudio(48000, true, 128_000)) {
             Toast.makeText(this, "This tablet could not start the video encoder", Toast.LENGTH_LONG).show(); finish(); return
         }
         val preview = SurfaceView(this)
-        status = TextView(this).apply { textSize = 18f; setPadding(16, 16, 16, 16) }
-        liveButton = button("GO LIVE") { if (phase == "idle") goLive() else confirmEnd() }
+        status = TextView(this).apply { textSize = 18f; setTextColor(-1); background = shape(0xFF0EA5E9.toInt(), 0xFF6D28D9.toInt()); setPadding(16, 16, 16, 16) }
+        liveButton = button("GO LIVE", "#E11D48") { if (phase == "idle") goLive() else confirmEnd() }
         setupButtons = listOf(
-            button("Choose intro") { pick(10) },
-            button("Choose outro") { pick(11) },
-            button("Choose music") { pick(12) },
-            button("iPhone address") { ask("Address shown on the iPhone (empty = tablet camera)", false) { prefs.edit().putString("phone", it).apply(); camera() } },
-            button("YouTube key") { ask("Paste YouTube stream key (empty = skip)", false) { prefs.edit().putString("key0", it).apply() } },
-            button("Facebook key") { ask("Paste Facebook stream key (empty = skip)", false) { prefs.edit().putString("key1", it).apply() } },
-            button("Instagram address + key") {
-                ask("Paste Instagram stream URL", false) { url ->
-                    ask("Paste Instagram stream key (empty = skip)", false) { prefs.edit().putString("igurl", url).putString("key2", it).apply() }
+            button(if (vertical) "Shape: VERTICAL (tap to change)" else "Shape: HORIZONTAL (tap to change)", "#DB2777") {
+                prefs.edit().putBoolean("vertical", !vertical).apply(); recreate() },
+            button("📷 Scan iPhone QR", "#059669") { scanQr() },
+            button("iPhone address", "#2563EB") { phoneAddress() },
+            button("Find iPhone automatically", "#2563EB") { findPhone() },
+            button("YouTube key", "#DC2626") { key(0, "https://studio.youtube.com/channel/UC/livestreaming") },
+            button("Facebook key", "#1D4ED8") { key(1, "https://www.facebook.com/live/producer") },
+            button("Instagram address + key", "#C026D3") {
+                ask("Paste Instagram stream URL", 0, prefs.getString("igurl", "").orEmpty()) { url ->
+                    ask("Paste Instagram stream key (empty = skip)", 2) { prefs.edit().putString("igurl", url).putString("key2", it).apply() }
                 }
-            })
+            },
+            button("Choose intro", "#0D9488") { pick(10) },
+            button("Choose outro", "#0D9488") { pick(11) },
+            button("Choose music file (optional)", "#0D9488") { pick(12) })
         val side = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_VERTICAL
-            addView(status); setupButtons.forEach { addView(it) }
-            addView(button("Mute / unmute voice") { Levels.muted = !Levels.muted; show() })
-            addView(slider("Voice", Levels.voice) { Levels.voice = it })
-            addView(slider("Music in stream", Levels.music) { Levels.music = it })
+            orientation = LinearLayout.VERTICAL; setPadding(12, 12, 12, 12)
+            addView(status); addView(liveButton, -1, 180); setupButtons.forEach { addView(it) }
+            addView(button("Mute / unmute all sound", "#EA580C") { Levels.muted = !Levels.muted; show() })
+            addView(slider("iPhone sound (voice + speaker music)", Levels.phone, "phoneVol") { Levels.phone = it })
+            addView(slider("Tablet / earbud mic", Levels.voice, "voice") { Levels.voice = it })
+            addView(slider("Music file", Levels.music, "musicVol") { Levels.music = it })
             addView(button("Earbud mic on / off") { earbud() })
-            addView(button("Check for update") { update() })
-            addView(button("Setup guide") { guide() })
-            addView(button("Watch YouTube") { watch("https://studio.youtube.com") })
-            addView(button("Watch Facebook") { watch("https://www.facebook.com/live/producer") })
-            addView(button("Watch Instagram") { watch("https://www.instagram.com") })
-            addView(liveButton, -1, 200)
+            addView(button("Setup guide", "#CA8A04") { guide() })
+            addView(button("Update app", "#16A34A") { update() })
+            addView(button("Watch YouTube", "#475569") { watch("https://studio.youtube.com") })
+            addView(button("Watch Facebook", "#475569") { watch("https://www.facebook.com/live/producer") })
+            addView(button("Watch Instagram", "#475569") { watch("https://www.instagram.com") })
         }
         setContentView(LinearLayout(this).apply {
-            addView(preview, LinearLayout.LayoutParams(0, -1, 3f)); addView(ScrollView(this@MainActivity).apply { addView(side) }, LinearLayout.LayoutParams(0, -1, 1f))
+            orientation = if (vertical) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+            background = shape(0xFF1E1B4B.toInt(), 0xFF4A044E.toInt())
+            val w = if (vertical) -1 else 0; val h = if (vertical) 0 else -1
+            addView(preview, LinearLayout.LayoutParams(w, h, if (vertical) 1f else 2f))
+            addView(ScrollView(this@MainActivity).apply { addView(side) }, LinearLayout.LayoutParams(w, h, 1f))
         })
         stream.startPreview(preview, true)
         camera()
         show()
+        findPhone()
     }
 
     private fun show() {
@@ -146,7 +241,7 @@ class MainActivity : Activity() {
     private fun camera() {
         val phone = prefs.getString("phone", "").orEmpty()
         try {
-            stream.changeVideoSource(if (phone.startsWith("rtsp://")) PhoneSource(this, phone) else Camera2Source(this))
+            stream.changeVideoSource(if (phone.startsWith("rtsp://")) PhoneSource(this, phone, vertical) else Camera2Source(this))
             val song = prefs.getString("music", null)?.let { Uri.parse(it) }
             try { stream.changeAudioSource(Mixer(this, song)) } catch (e: IllegalArgumentException) {
                 stream.changeAudioSource(Mixer(this, null))
@@ -155,15 +250,15 @@ class MainActivity : Activity() {
         } catch (e: Exception) { Toast.makeText(this, "Camera or sound problem: ${e.message}", Toast.LENGTH_LONG).show() }
     }
 
-    private fun slider(label: String, start: Float, set: (Float) -> Unit) = LinearLayout(this).apply {
+    private fun slider(label: String, start: Float, save: String, set: (Float) -> Unit) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        addView(TextView(context).apply { text = label })
+        addView(TextView(context).apply { text = label; setTextColor(-1) })
         addView(SeekBar(context).apply {
             max = 200; progress = (start * 100).toInt()
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(bar: SeekBar, value: Int, user: Boolean) = set(value / 100f)
                 override fun onStartTrackingTouch(bar: SeekBar) {}
-                override fun onStopTrackingTouch(bar: SeekBar) {}
+                override fun onStopTrackingTouch(bar: SeekBar) { prefs.edit().putFloat(save, bar.progress / 100f).apply() }
             })
         })
     }
@@ -190,26 +285,50 @@ class MainActivity : Activity() {
     }
 
     private fun guide() {
-        AlertDialog.Builder(this).setTitle("Setup guide").setMessage(
-            "ONE TIME\n1. Choose intro, outro and music.\n2. Paste YouTube and Facebook keys.\n3. Enter the iPhone address.\n\n" +
-            "EVERY LIVE\n1. Same Wi-Fi. Start IP Camera Lite on the iPhone and plug in its charger.\n2. Connect the mic and the JBL.\n" +
-            "3. Instagram only: paste its new address and key.\n4. Press GO LIVE. To finish, press END LIVE.\n\n" +
-            "PROBLEMS\nBlack picture: check the iPhone address and Wi-Fi.\nWrong key: paste the key again.\n" +
-            "Weak internet: stop downloads or use fewer platforms.\nMute any video you are watching, or it will echo.")
+        AlertDialog.Builder(this).setTitle("🌈 Setup guide").setMessage(
+            "🟣 ONE TIME\n1. iPhone: install IP Camera Lite, turn its audio ON, allow camera and microphone.\n" +
+            "2. iPhone: Settings > Wi-Fi > (i) > Private Wi-Fi Address: Fixed or Off.\n" +
+            "3. Tablet: start the camera on the iPhone, then tap Scan iPhone QR or Find iPhone automatically.\n" +
+            "4. Add YouTube and Facebook keys. Choose intro and outro.\n\n" +
+            "🔵 EVERY LIVE\n1. Same Wi-Fi. Open IP Camera Lite, start it, plug in the charger.\n" +
+            "2. Choose VERTICAL or HORIZONTAL here, and set IP Camera Lite and the iPhone the same way.\n" +
+            "3. Play music on the Android phone through the speaker. Keep the iPhone near the instructor.\n" +
+            "4. Press GO LIVE. Press END LIVE to finish.\n\n" +
+            "🟠 PROBLEMS\nBlack picture: tap Find iPhone automatically.\nNo sound: check IP Camera Lite audio.\nMusic too loud: lower the speaker.")
             .setPositiveButton("OK", null).show()
     }
 
     private fun update() {
+        if (phase != "idle") { toast("Update after your live ends"); return }
+        if (!packageManager.canRequestPackageInstalls()) {
+            toast("Allow My Live to install updates, then tap Update again")
+            startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))); return
+        }
+        toast("Checking for update")
         Thread {
             try {
                 val json = org.json.JSONObject(java.net.URL("https://api.github.com/repos/${BuildConfig.REPO}/releases/latest").readText())
-                val latest = json.getString("tag_name").removePrefix("v").toInt()
-                val link = json.getJSONArray("assets").getJSONObject(0).getString("browser_download_url")
-                runOnUiThread {
-                    if (latest > BuildConfig.VERSION_CODE && phase == "idle") startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
-                    else Toast.makeText(this, if (phase != "idle") "Update after your live ends" else "You have the latest version", Toast.LENGTH_LONG).show()
+                if (json.getString("tag_name").removePrefix("v").toInt() <= BuildConfig.VERSION_CODE) {
+                    runOnUiThread { toast("You have the latest version") }; return@Thread
                 }
-            } catch (e: Exception) { runOnUiThread { Toast.makeText(this, "Could not check: ${e.message}", Toast.LENGTH_LONG).show() } }
+                val link = json.getJSONArray("assets").getJSONObject(0).getString("browser_download_url")
+                val dm = getSystemService(android.app.DownloadManager::class.java)
+                val id = dm.enqueue(android.app.DownloadManager.Request(Uri.parse(link)).setTitle("My Live update")
+                    .setDestinationInExternalFilesDir(this, null, "MyLive-${System.currentTimeMillis()}.apk"))
+                var done = 0
+                while (done != 8 && done != 16) {
+                    Thread.sleep(1000)
+                    dm.query(android.app.DownloadManager.Query().setFilterById(id)).use {
+                        done = if (it.moveToFirst()) it.getInt(it.getColumnIndexOrThrow("status")) else 16
+                    }
+                }
+                runOnUiThread {
+                    if (done == 8 && phase == "idle") startActivity(Intent(Intent.ACTION_VIEW)
+                        .setDataAndType(dm.getUriForDownloadedFile(id), "application/vnd.android.package-archive")
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                    else toast("Update not installed. Try again after the live")
+                }
+            } catch (e: Exception) { runOnUiThread { toast("Could not update: ${e.message}") } }
         }.start()
     }
 
