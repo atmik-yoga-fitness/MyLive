@@ -115,16 +115,47 @@ class MainActivity : Activity() {
         addView(label(title, 17f)); views.forEach { addView(it) }
     }
 
+    private fun shared(kind: String, i: Int): String {
+        val own = if (i < 0) "" else prefs.getString("$kind$i", "").orEmpty()
+        return own.ifEmpty { prefs.getString(kind, "").orEmpty() }
+    }
+
+    /** i = -1 means the same title and thumbnail for all three. */
+    private fun details(i: Int) {
+        val name = if (i < 0) "All platforms" else listOf("YouTube", "Facebook", "Instagram")[i]
+        val id = if (i < 0) "" else "$i"
+        val items = mutableListOf("Write title", "Choose thumbnail")
+        if (i >= 0) items.addAll(listOf("Use the shared title and thumbnail", "Copy title and open $name"))
+        AlertDialog.Builder(this).setTitle("$name: ${shared("title", i).ifEmpty { "no title yet" }}")
+            .setItems(items.toTypedArray()) { _, n ->
+                when (n) {
+                    0 -> ask("$name title", 0, shared("title", i)) { prefs.edit().putString("title$id", it).apply(); toast("Title saved") }
+                    1 -> pick(if (i < 0) 20 else 21 + i)
+                    2 -> { prefs.edit().remove("title$id").remove("thumb$id").apply(); toast("Using the shared ones") }
+                    else -> {
+                        getSystemService(android.content.ClipboardManager::class.java)
+                            .setPrimaryClip(android.content.ClipData.newPlainText("title", shared("title", i)))
+                        toast("Title copied. Paste it there and set who can watch")
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(listOf("https://studio.youtube.com",
+                            "https://www.facebook.com/live/producer", "https://www.instagram.com")[i])))
+                    }
+                }
+            }.show()
+    }
+
     /** A private picture of how the live may look. Nothing is sent anywhere. */
     private fun demo(kind: Int) {
         demoBox.removeAllViews()
         demoBox.visibility = if (kind < 0) android.view.View.GONE else android.view.View.VISIBLE
         if (kind < 0) return
         val top = listOf("● LIVE   YouTube style", "Your Page  ● LIVE   Facebook style", "◯ your_name  LIVE  👁 1   Instagram style")[kind]
-        val bottom = listOf("Your live title\n1 watching    👍   👎   ↗ Share\nChat…",
-            "Your live title\n👍 Like    💬 Comment    ↗ Share", "Add a comment…      ♡    ✈")[kind]
+        val title = shared("title", kind).ifEmpty { "Your live title" }
+        val bottom = listOf("$title\n1 watching    👍   👎   ↗ Share\nChat…",
+            "$title\n👍 Like    💬 Comment    ↗ Share", "$title\nAdd a comment…      ♡    ✈")[kind]
         fun bar(t: String) = label(t, 16f).apply { setTextColor(-1); setBackgroundColor(0xAA000000.toInt()); setPadding(dp(16), dp(12), dp(72), dp(12)) }
         demoBox.addView(bar("$top\nDEMO: only on this tablet"), LinearLayout.LayoutParams(-1, -2))
+        val thumb = shared("thumb", kind)
+        if (thumb.isNotEmpty()) demoBox.addView(ImageView(this).apply { setImageURI(Uri.parse(thumb)) }, LinearLayout.LayoutParams(dp(200), dp(112)))
         demoBox.addView(android.view.View(this), LinearLayout.LayoutParams(-1, 0, 1f))
         demoBox.addView(bar(bottom), LinearLayout.LayoutParams(-1, -2))
     }
@@ -186,7 +217,7 @@ class MainActivity : Activity() {
                     if (found.size == 1 && phase == "idle") {
                         prefs.edit().putString("phone", url.replace("@$host", "@${found[0]}").replace("//$host", "//${found[0]}")).apply()
                         toast("iPhone connected"); if (saved.isEmpty()) recreate() else camera()
-                    } else if (found.isEmpty() && saved.isNotEmpty()) toast("iPhone not found. Open IP Camera Lite on it")
+                    } else if (found.isEmpty() && saved.isNotEmpty()) toast("iPhone not found. Start the camera app on it")
                 }
             } catch (e: Exception) { runOnUiThread { toast("iPhone search failed: ${e.message}") } }
         }.start()
@@ -199,7 +230,7 @@ class MainActivity : Activity() {
         Levels.phone = prefs.getFloat("phoneVol", 1f)
         Levels.music = prefs.getFloat("musicVol", 0.3f)
         stream = MultiStream(this, arrayOf(checker(0), checker(1), checker(2)), null, null, null)
-        if (!stream.prepareVideo(1280, 720, 2_500_000, rotation = if (vertical) 90 else 0) || !stream.prepareAudio(48000, true, 128_000)) {
+        if (!stream.prepareVideo(1920, 1080, 4_500_000, rotation = if (vertical) 90 else 0) || !stream.prepareAudio(48000, true, 128_000)) {
             Toast.makeText(this, "This tablet could not start the video encoder", Toast.LENGTH_LONG).show(); finish(); return
         }
         val preview = SurfaceView(this)
@@ -229,10 +260,13 @@ class MainActivity : Activity() {
                 label("Watch a real live"), button("Open YouTube") { watch("https://studio.youtube.com") },
                 button("Open Facebook") { watch("https://www.facebook.com/live/producer") },
                 button("Open Instagram") { watch("https://www.instagram.com") }),
-            page("Help", button("Setup guide") { guide() }, button("Check for update") { update() }))
+            page("Before you go live", button("YouTube: public or private") { audience(0) }, button("Facebook: who can watch") { audience(1) },
+                button("Instagram: who can watch") { audience(2) }, label("Titles and thumbnails"), button("Same for all") { details(-1) }, button("YouTube") { details(0) },
+                button("Facebook") { details(1) }, button("Instagram") { details(2) }),
+            page("Help", button("Setup helper (ask)", true) { assistant() }, button("Setup guide") { guide() }, button("Check for update") { update() }))
         fun open(n: Int) = pages.forEachIndexed { i, p -> p.visibility = if (i == n) android.view.View.VISIBLE else android.view.View.GONE }
         val tabs = LinearLayout(this).apply {
-            listOf("📷", "🔑", "🎚", "▶", "⚙").forEachIndexed { i, icon ->
+            listOf("📷", "🔑", "🎚", "▶", "✏", "⚙").forEachIndexed { i, icon ->
                 addView(button(icon) { open(i) }, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(2), dp(6), dp(2), dp(2)) })
             }
         }
@@ -245,8 +279,10 @@ class MainActivity : Activity() {
         val panel = ScrollView(this).apply { addView(side); setBackgroundColor(0xFF0E0D11.toInt()) }
         demoBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = android.view.View.GONE }
         val menu = button("☰", true) { panel.visibility = if (panel.visibility == android.view.View.GONE) android.view.View.VISIBLE else android.view.View.GONE }
+        banner = label("", 15f).apply { setTextColor(-1); setPadding(dp(14), dp(8), dp(14), dp(8)); visibility = android.view.View.GONE }
         val stage = android.widget.FrameLayout(this).apply {
             addView(preview, -1, -1); addView(demoBox, -1, -1)
+            addView(banner, android.widget.FrameLayout.LayoutParams(-2, -2, android.view.Gravity.BOTTOM or android.view.Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(12) })
             addView(menu, android.widget.FrameLayout.LayoutParams(dp(48), dp(48), android.view.Gravity.TOP or android.view.Gravity.END).apply { setMargins(dp(10), dp(10), dp(10), dp(10)) })
         }
         setContentView(LinearLayout(this).apply {
@@ -257,25 +293,66 @@ class MainActivity : Activity() {
             addView(panel, LinearLayout.LayoutParams(w, h, 1f))
         })
         stream.startPreview(preview, true)
+        banner.post(ticker)
         camera()
         show()
         findPhone()
     }
 
+    private lateinit var banner: TextView
+    private var liveSince = 0L
+    private val ticker = object : Runnable {
+        override fun run() { tick(); banner.postDelayed(this, 1000) }
+    }
+
+    private fun tick() {
+        if (phase == "idle") { liveSince = 0L; banner.visibility = android.view.View.GONE; return }
+        val sending = active.count { states[it].startsWith("LIVE") }
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (sending > 0 && liveSince == 0L) liveSince = now
+        val secs = if (liveSince == 0L) 0L else (now - liveSince) / 1000
+        val time = "%02d:%02d:%02d".format(secs / 3600, secs / 60 % 60, secs % 60)
+        banner.visibility = android.view.View.VISIBLE
+        banner.text = when (sending) {
+            0 -> "NOT SENDING YET  $time"
+            active.size -> "● SENDING to $sending of ${active.size}  $time"
+            else -> "▲ ONLY $sending of ${active.size} sending  $time"
+        }
+        val color = when (sending) { 0 -> 0xFFB91C1C.toInt(); active.size -> 0xFF15803D.toInt(); else -> 0xFFB45309.toInt() }
+        banner.background = shape(color, color)
+    }
+
+    private fun audience(i: Int) {
+        val name = listOf("YouTube", "Facebook", "Instagram")[i]
+        val steps = listOf("Edit the stream, choose Visibility: Public or Private, then Save.",
+            "Choose your audience: Public or Only me.",
+            "Look for an audience choice. If there is none, assume your followers can see the live.")[i]
+        val url = listOf("https://studio.youtube.com", "https://www.facebook.com/live/producer", "https://www.instagram.com")[i]
+        AlertDialog.Builder(this).setTitle("$name: who can watch").setMessage("$steps\n\nThen come back to My Live.")
+            .setPositiveButton("OPEN PAGE") { _, _ -> if (phase == "idle") startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) else watch(url) }
+            .setNegativeButton("Close", null).show()
+    }
+
     private fun show() {
-        status.text = "Now: $phase${if (Levels.muted) " (VOICE MUTED)" else ""}\nYouTube: ${states[0]}\nFacebook: ${states[1]}\nInstagram: ${states[2]}"
+        val lines = listOf("YouTube", "Facebook", "Instagram").mapIndexed { i, n ->
+            val st = states[i]
+            val mark = if (st.startsWith("LIVE")) "✅" else if (st.startsWith("failed")) "❌" else if (st == "off") "○" else "⏳"
+            "$mark $n: $st"
+        }
+        status.text = (if (phase == "idle") "Ready" else "Now: $phase") + (if (Levels.muted) " (MUTED)" else "") + "\n" + lines.joinToString("\n")
+        if (::banner.isInitialized) tick()
         liveButton.text = when (phase) { "idle" -> "GO LIVE"; "outro" -> "STOP NOW"; else -> "END LIVE" }
         setupButtons.forEach { it.isEnabled = phase == "idle"; it.alpha = if (phase == "idle") 1f else 0.4f }
     }
 
     private fun pick(code: Int) {
-        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(if (code == 12) "audio/*" else "video/*"), code)
+        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(if (code >= 20) "image/*" else if (code == 12) "audio/*" else "video/*"), code)
     }
 
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
         val uri = data?.data ?: return
         contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        prefs.edit().putString(when (code) { 10 -> "intro"; 11 -> "outro"; else -> "music" }, uri.toString()).apply()
+        prefs.edit().putString(if (code >= 20) (if (code == 20) "thumb" else "thumb${code - 21}") else when (code) { 10 -> "intro"; 11 -> "outro"; else -> "music" }, uri.toString()).apply()
         Toast.makeText(this, "Saved", Toast.LENGTH_SHORT).show()
         if (code == 12 && phase == "idle") camera()
     }
@@ -344,17 +421,57 @@ class MainActivity : Activity() {
             .addFlags(Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT or Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
+    private val help = listOf(
+        "iphone camera install watermark" to "On the iPhone install 'RTSP Camera' by suhong kim. Allow camera, microphone and local network. Choose 1080p and tap Start. Delete IP Camera Lite. Check the test live for any watermark.",
+        "connect qr scan address find preview" to "Same Wi-Fi. Start RTSP Camera, then camera tab > Scan iPhone QR. If that fails, tap Find iPhone automatically, or type the address the iPhone shows.",
+        "black blank picture not showing frozen" to "Keep RTSP Camera open and the iPhone unlocked. Check the Wi-Fi, then tap Find iPhone automatically.",
+        "sound voice audio mic earbud headphone music echo" to "Pair mother's earbuds with the TABLET and tap Earbud mic. The iPhone mic hears students and music. Start iPhone 100, earbud 120. Echo: lower iPhone.",
+        "youtube key" to "Keys tab > YouTube key > OPEN PAGE. Copy the default stream key (do not Reset), come back and tap PASTE.",
+        "facebook instagram key url" to "Facebook: turn on persistent stream key, copy and PASTE. Instagram: save both the stream URL and key; check whether the key changed before each live.",
+        "public private who see audience" to "Pencil tab > choose the site > OPEN PAGE and set who can watch. My Live cannot set this itself.",
+        "go live start end stop timer green red sending" to "GO LIVE > GO LIVE NOW. Green means the sites are receiving. Confirm Live on each site. Tap END LIVE to finish.",
+        "slow internet weak stutter lag buffering" to "Move near the router. Stream to fewer sites. Three sites need about 20 Mbps upload.",
+        "update build github zip red error" to "Upload MyLive.zip with that exact name to GitHub, wait for the green tick in Actions, then Help tab > Check for update.")
+
+    private fun assistant() {
+        val answer = label("Ask about setup, camera, sound, keys or going live. Works offline.", 16f)
+        val input = EditText(this).apply { hint = "Type your question in English"; setTextColor(cream); setHintTextColor(0x80F5E6B8.toInt())
+            imeOptions = android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI; inputType = InputType.TYPE_CLASS_TEXT }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(12), dp(20), dp(8))
+            addView(input); addView(button("Ask", true) {
+                val words = input.text.toString().lowercase().split(Regex("[^a-z]+")).filter { it.length > 1 }
+                val scored = help.map { (keys, text) -> words.count { w -> keys.split(" ").any { it == w || it + "s" == w } } to text }
+                val best = scored.maxByOrNull { it.first }
+                answer.text = if (best == null || best.first == 0) "I do not know that one. Try words like camera, sound, key, private or update." else best.second
+            }); addView(answer)
+        }
+        AlertDialog.Builder(this).setTitle("Setup helper").setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Close", null).show()
+    }
+
     private fun guide() {
-        AlertDialog.Builder(this).setTitle("🌈 Setup guide").setMessage(
-            "🟣 ONE TIME\n1. iPhone: install IP Camera Lite, turn its audio ON, allow camera and microphone.\n" +
-            "2. iPhone: Settings > Wi-Fi > (i) > Private Wi-Fi Address: Fixed or Off.\n" +
-            "3. Tablet: start the camera on the iPhone, then tap Scan iPhone QR or Find iPhone automatically.\n" +
-            "4. Add YouTube and Facebook keys. Choose intro and outro.\n\n" +
-            "🔵 EVERY LIVE\n1. Same Wi-Fi. Open IP Camera Lite, start it, plug in the charger.\n" +
-            "2. Choose VERTICAL or HORIZONTAL here, and set IP Camera Lite and the iPhone the same way.\n" +
-            "3. Play music on the Android phone through the speaker. Keep the iPhone near the instructor.\n" +
-            "4. Press GO LIVE. Press END LIVE to finish.\n\n" +
-            "🟠 PROBLEMS\nBlack picture: tap Find iPhone automatically.\nNo sound: check IP Camera Lite audio.\nMusic too loud: lower the speaker.")
+        AlertDialog.Builder(this).setTitle("Setup guide").setMessage(
+            "PART 1: ONE TIME\n\n" +
+            "1. iPhone: install 'RTSP Camera' by suhong kim (free, iOS 18 or newer). Allow camera, microphone and local network.\n" +
+            "2. iPhone: Settings > Wi-Fi > (i) > Private Wi-Fi Address > Fixed or Off.\n" +
+            "3. In RTSP Camera choose 1080p, then tap Start.\n" +
+            "4. Tablet: camera tab > Scan iPhone QR, or Find iPhone automatically.\n" +
+            "5. Keys tab: save YouTube and Facebook keys (turn on Facebook's persistent key).\n" +
+            "6. Choose intro, outro, title, thumbnail and shape.\n\n" +
+            "PART 2: SOUND\n\n" +
+            "• Mother's voice: pair her earbuds or wireless mic with the TABLET, then tap Earbud mic on. Keep the tablet near her (about 10 metres at most).\n" +
+            "• Students' voices: the iPhone microphone. Keep nothing plugged into the iPhone.\n" +
+            "• Music: play it softly on the Android phone through the speaker.\n" +
+            "• Sound tab: start with iPhone 100 and Tablet/earbud 120. If her voice echoes, lower iPhone.\n\n" +
+            "PART 3: EVERY LIVE\n\n" +
+            "1. Same Wi-Fi. iPhone on charger. Open RTSP Camera and tap Start. Do not lock the iPhone.\n" +
+            "2. Connect the earbuds and start the music.\n" +
+            "3. Check the preview, then GO LIVE > GO LIVE NOW.\n" +
+            "4. If YouTube or Facebook shows its own Go live button, tap it.\n" +
+            "5. END LIVE when finished.\n\n" +
+            "PUBLIC OR PRIVATE\n\nSet this on each site: YouTube visibility, Facebook audience. Check it before going live.\n\n" +
+            "PROBLEMS\n\nBlack picture: tap Find iPhone automatically.\nNo students' sound: restart the camera app.\nNo voice from earbuds: tap Earbud mic again and raise its slider.\nStuttering: move closer to the router, or go to fewer sites.")
             .setPositiveButton("OK", null).show()
     }
 
@@ -396,7 +513,7 @@ class MainActivity : Activity() {
         active = listOf(0, 1, 2).filter { !prefs.getString("key$it", "").isNullOrEmpty() }
         if (active.isEmpty()) { Toast.makeText(this, "Add a stream key first", Toast.LENGTH_LONG).show(); return }
         val where = active.joinToString { listOf("YouTube", "Facebook", "Instagram")[it] }
-        AlertDialog.Builder(this).setTitle("Ready to go live?").setMessage("Going to: $where")
+        AlertDialog.Builder(this).setTitle("Ready to go live?").setMessage("Going to: $where\n\nDid you check who can watch on each site? If not, tap Cancel and open the ✏ tab.")
             .setPositiveButton("GO LIVE NOW") { _, _ -> if (phase == "idle") startLive() }
             .setNeutralButton("See demo first") { _, _ -> demo(active.first()) }
             .setNegativeButton("Cancel", null).show()
