@@ -25,6 +25,7 @@ import android.provider.Settings
 import android.text.InputType
 import android.text.method.PasswordTransformationMethod
 import android.view.Gravity
+import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.view.WindowManager
@@ -86,8 +87,29 @@ class MainActivity : Activity() {
     private val main = Handler(Looper.getMainLooper())
     private val prefs by lazy { Prefs(this) }
     private lateinit var musicPlayer: MusicPlayer
+    private var jblServer: JblWebServer? = null
     private lateinit var stream: MultiStream
     private var streamReady = false
+
+    private val previewHolderCallback = object : SurfaceHolder.Callback {
+        override fun surfaceCreated(holder: SurfaceHolder) {
+            reattachPreview(holder)
+        }
+        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+            if (!streamReady) return
+            if (!stream.isOnPreview) {
+                reattachPreview(holder, width, height)
+            } else if (width > 0 && height > 0) {
+                runCatching { stream.getGlInterface().setPreviewResolution(width, height) }
+            }
+        }
+        override fun surfaceDestroyed(holder: SurfaceHolder) {
+            if (streamReady && stream.isOnPreview) {
+                // Keep callback registered (removeCallbacks = false) so resuming restores preview!
+                runCatching { stream.stopPreview(false) }
+            }
+        }
+    }
 
     // Runtime broadcast state (mutated on main thread)
     private var phase = "idle" // idle, preparing, intro, live, brb, outro, stopping
@@ -127,8 +149,10 @@ class MainActivity : Activity() {
     private lateinit var hudSub: TextView
     private lateinit var sceneBanner: TextView
     private lateinit var phonePill: TextView
+    private lateinit var jblPill: TextView
     private lateinit var audioPill: TextView
     private lateinit var formatPill: TextView
+    private lateinit var iphoneBanner: TextView
     private lateinit var liveBtn: Button
     private lateinit var muteBtn: Button
     private lateinit var musicBtn: Button
@@ -148,6 +172,8 @@ class MainActivity : Activity() {
     private lateinit var vuDuckLabel: TextView
     private lateinit var phoneStatusCardText: TextView
     private lateinit var musicNowPlayingText: TextView
+    private lateinit var jblStatusText: TextView
+    private lateinit var jblLinkText: TextView
     private lateinit var playlistContainer: LinearLayout
     private lateinit var liveTabContainer: LinearLayout
     private lateinit var accountsTabContainer: LinearLayout
@@ -176,6 +202,37 @@ class MainActivity : Activity() {
         } else {
             requestPermissions(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO), REQ_PERMS)
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (streamReady && ::previewSurface.isInitialized) {
+            main.postDelayed({
+                if (!isDestroyed && !isFinishing) {
+                    reattachPreview(previewSurface.holder)
+                    if (currentScene == Scene.CAMERA && phase == "idle" && !stream.videoSource.isRunning()) {
+                        applyCameraSource()
+                    }
+                    refreshAllUi()
+                }
+            }, 150L)
+        }
+    }
+
+    private fun reattachPreview(holder: SurfaceHolder, w: Int = 0, h: Int = 0) {
+        if (!streamReady || !holder.surface.isValid) return
+        val pw = (if (w > 0) w else previewSurface.width).coerceAtLeast(1)
+        val ph = (if (h > 0) h else previewSurface.height).coerceAtLeast(1)
+        runCatching {
+            if (!stream.isOnPreview) {
+                stream.startPreview(holder.surface, pw, ph)
+            } else {
+                stream.getGlInterface().setPreviewResolution(pw, ph)
+            }
+            if (currentScene == Scene.CAMERA && !stream.videoSource.isRunning()) {
+                applyCameraSource()
+            }
+        }.onFailure { AppLog.w("Preview", "Reattach deferred: ${it.message}") }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -361,6 +418,7 @@ class MainActivity : Activity() {
         musicPlayer.setLoop(prefs.bool("musicLoop", true))
         musicPlayer.setShuffle(prefs.bool("musicShuffle", false))
         musicPlayer.setPlaylist(prefs.getPlaylist(), autoPrepare = false)
+        initJblServer()
 
         // Root layout with edge-to-edge WindowInsets for Android 15 / Redmi Pad 2
         val root = LinearLayout(this).apply {
@@ -409,7 +467,9 @@ class MainActivity : Activity() {
         }
         setContentView(outer)
 
-        stream.startPreview(previewSurface, true)
+        // Attach permanent lifecycle-safe preview callback (fixes black screen on minimize/resume!)
+        previewSurface.holder.addCallback(previewHolderCallback)
+        previewSurface.post { reattachPreview(previewSurface.holder) }
         currentScene = Scene.CAMERA
         AudioState.scene = Scene.CAMERA
         AppLog.onUpdate = { main.post { if (::logTextView.isInitialized) logTextView.text = AppLog.dump() } }
@@ -430,6 +490,9 @@ class MainActivity : Activity() {
     private fun buildTopBar(): LinearLayout {
         phonePill = StudioUi.badge(this, "iPhone —", Palette.WARN, Palette.WARN_BG).apply {
             setOnClickListener { selectTab(1); findPhone(silentIfMissing = false) }
+        }
+        jblPill = StudioUi.badge(this, "JBL Ready", Palette.MUTED, Palette.CARD_ALT).apply {
+            setOnClickListener { selectTab(2) }
         }
         audioPill = StudioUi.badge(this, "Audio", Palette.MUTED, Palette.CARD_ALT).apply {
             setOnClickListener { selectTab(2) }
@@ -464,6 +527,8 @@ class MainActivity : Activity() {
             )
             addView(View(this@MainActivity), LinearLayout.LayoutParams(dp(10), 1))
             addView(phonePill)
+            addView(View(this@MainActivity), LinearLayout.LayoutParams(dp(6), 1))
+            addView(jblPill)
             addView(View(this@MainActivity), LinearLayout.LayoutParams(dp(6), 1))
             addView(audioPill)
             addView(View(this@MainActivity), LinearLayout.LayoutParams(dp(6), 1))
@@ -503,11 +568,19 @@ class MainActivity : Activity() {
             setPadding(dp(14), dp(6), dp(14), dp(6))
         }
 
+        iphoneBanner = StudioUi.label(this, "📷 Tablet preview only — Tap here to connect your iPhone camera", 12f, Palette.DARK_TEXT, bold = true).apply {
+            background = StudioUi.rounded(Palette.GOLD, 18, 0, 0, this@MainActivity)
+            setPadding(dp(14), dp(6), dp(14), dp(6))
+            visibility = if (prefs.phoneUrl.isEmpty()) View.VISIBLE else View.GONE
+            setOnClickListener { selectTab(1) }
+        }
+
         aspectFrame = AspectFrameLayout(this, if (preparedVertical) 9f / 16f else 16f / 9f).apply {
             background = StudioUi.rounded(0xFF000000.toInt(), 14, Palette.BORDER, 1, this@MainActivity)
             addView(previewSurface, FrameLayout.LayoutParams(-1, -1))
             addView(demoBox, FrameLayout.LayoutParams(-1, -1))
             addView(onAirHud, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply { setMargins(dp(10), dp(10), dp(10), dp(10)) })
+            addView(iphoneBanner, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(10) })
             addView(sceneBanner, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(10) })
         }
 
@@ -517,16 +590,30 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
         }
 
-        // Scene switcher bar right below preview
+        // Scene switcher bar + instant Camera Refresh button right below preview
         sceneBtns = Scene.entries.map { sc ->
             StudioUi.button(this, sc.label, heightDp = 38) { switchScene(sc) }.apply {
                 textSize = 12f
                 layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(2), 0, dp(2), 0) }
             }
         }
+        val refreshCamBtn = StudioUi.button(this, "↻", heightDp = 38) {
+            if (currentScene == Scene.CAMERA) {
+                applyCameraSource()
+                reattachPreview(previewSurface.holder)
+                toast("Camera refreshed")
+            } else {
+                reattachPreview(previewSurface.holder)
+                toast("Preview refreshed")
+            }
+        }.apply {
+            textSize = 14f
+            layoutParams = LinearLayout.LayoutParams(dp(44), -2).apply { leftMargin = dp(2) }
+        }
         val sceneRow = StudioUi.row(this).apply {
             setPadding(0, dp(6), 0, dp(2))
             sceneBtns.forEach { addView(it) }
+            addView(refreshCamBtn)
         }
 
         // Quick transport + giant GO LIVE / END LIVE bar
@@ -643,7 +730,34 @@ class MainActivity : Activity() {
 
     private fun rebuildLiveTab() {
         liveTabContainer.removeAllViews()
-        liveTabContainer.addView(StudioUi.sectionTitle(this, "Destinations (Tap to toggle)"))
+        liveTabContainer.addView(StudioUi.sectionTitle(this, "Quick Combos (Any 1, 2, or All 3)"))
+
+        // 1-tap platform combination presets
+        val combos = listOf(
+            "YT" to listOf(0),
+            "FB+IG" to listOf(1, 2),
+            "YT+IG" to listOf(0, 2),
+            "YT+FB" to listOf(0, 1),
+            "All 3" to listOf(0, 1, 2)
+        )
+        val curSel = (0..2).filter { prefs.isPlatformOn(it) }
+        liveTabContainer.addView(StudioUi.row(this).apply {
+            setPadding(0, 0, 0, dp(4))
+            combos.forEach { (label, list) ->
+                val isMatch = curSel == list
+                addView(StudioUi.button(this@MainActivity, label, primary = isMatch, heightDp = 34) {
+                    if (phase != "idle") { toast("End current live before changing destinations"); return@button }
+                    for (i in 0..2) prefs.setPlatformOn(i, i in list)
+                    refreshAllUi()
+                }.apply {
+                    textSize = 11f
+                    setPadding(dp(2), dp(2), dp(2), dp(2))
+                    layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(2), 0, dp(2), 0) }
+                })
+            }
+        })
+
+        liveTabContainer.addView(StudioUi.sectionTitle(this, "Destinations (Tap any card to toggle)"))
 
         Platform.entries.forEach { p ->
             val enabled = prefs.isPlatformOn(p.index)
@@ -750,14 +864,26 @@ class MainActivity : Activity() {
 
     private fun rebuildCameraTab() {
         cameraTabContainer.removeAllViews()
+        cameraTabContainer.addView(StudioUi.sectionTitle(this, "iPhone Camera Setup (4 Easy Steps)"))
+        val guideCard = StudioUi.card(this, 0xFF1A1710.toInt(), Palette.GOLD, 10)
+        guideCard.addView(StudioUi.label(
+            this,
+            "1. iPhone: Install free 'RTSP Camera' (by suhong kim). Allow Camera, Mic & Local Network.\n" +
+                "2. AirPods: Connect AirPods to the iPhone BEFORE opening RTSP Camera.\n" +
+                "3. Start: Plug iPhone in charger, same Wi-Fi as tablet, choose 1080p → tap Start (keep unlocked).\n" +
+                "4. Connect: Tap Scan QR or Auto-Find below.",
+            11f, Palette.CREAM
+        ))
+        cameraTabContainer.addView(guideCard)
+
         cameraTabContainer.addView(StudioUi.sectionTitle(this, "iPhone Camera Source"))
         val camCard = StudioUi.card(this)
         val phoneUrl = prefs.phoneUrl
         phoneStatusCardText = StudioUi.label(
             this,
-            if (phoneUrl.isEmpty()) "No iPhone set (using tablet camera)" else "${AudioState.phoneStatus}\n$phoneUrl",
+            if (phoneUrl.isEmpty()) "⚠ No iPhone connected yet (temporary tablet preview)" else "${AudioState.phoneStatus}\n$phoneUrl",
             12f,
-            if (AudioState.phoneConnected) Palette.LIVE else Palette.CREAM
+            if (AudioState.phoneConnected) Palette.LIVE else Palette.GOLD_LIGHT
         )
         camCard.addView(phoneStatusCardText)
         val canEdit = phase == "idle"
@@ -880,8 +1006,8 @@ class MainActivity : Activity() {
         vuCard.addView(vuDuckLabel.apply { setPadding(0, dp(4), 0, 0) })
         col.addView(vuCard)
 
-        // Audio Routing Mode Selector
-        col.addView(StudioUi.sectionTitle(this, "Studio Routing Mode (AirPods + JBL)"))
+        // Audio Routing Mode Selector (2x2 grid for all 4 modes including Dedicated Android JBL Phone!)
+        col.addView(StudioUi.sectionTitle(this, "Studio Routing Mode (AirPods + JBL Android Phone)"))
         val modeCard = StudioUi.card(this)
         val modeDesc = StudioUi.label(this, prefs.audioMode.summary, 11f, Palette.MUTED).apply { setPadding(0, dp(4), 0, 0) }
         lateinit var modeBtns: List<Button>
@@ -898,9 +1024,10 @@ class MainActivity : Activity() {
                 else StudioUi.rounded(Palette.CARD_ALT, 10, Palette.BORDER, 1, this)
             }
             modeDesc.text = cur.summary
+            musicPlayer.refreshMute()
         }
         modeBtns = AudioMode.entries.map { mode ->
-            StudioUi.button(this, mode.label.substringBefore(" ("), heightDp = 36) {
+            StudioUi.button(this, mode.label, heightDp = 38) {
                 prefs.audioMode = mode
                 AudioState.applyMode(mode, prefs)
                 phoneSeek.progress = (AudioState.phoneVol * 100).toInt().coerceIn(0, 400)
@@ -910,13 +1037,46 @@ class MainActivity : Activity() {
                 toast("Switched to ${mode.label}")
             }.apply {
                 textSize = 11f
-                layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(2), 0, dp(2), 0) }
+                layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) }
             }
         }
-        modeCard.addView(StudioUi.row(this).apply { modeBtns.forEach { addView(it) } })
+        modeCard.addView(StudioUi.row(this).apply { addView(modeBtns[0]); addView(modeBtns[1]) })
+        modeCard.addView(StudioUi.row(this).apply { addView(modeBtns[2]); addView(modeBtns[3]) })
         modeCard.addView(modeDesc)
         paintModeBtns()
         col.addView(modeCard)
+
+        // Dedicated Android Phone → JBL PartyBox Wi-Fi Bridge Card
+        col.addView(StudioUi.sectionTitle(this, "JBL Android Phone Link (Wi-Fi — Zero Echo)"))
+        val jblCard = StudioUi.card(this, 0xFF131820.toInt(), Palette.GOLD, 10)
+        jblStatusText = StudioUi.label(this, "Checking bridge…", 12f, Palette.GOLD_LIGHT, bold = true)
+        jblLinkText = StudioUi.label(this, jblServer?.bridgeUrl() ?: "http://<tablet-ip>:8090", 15f, 0xFFFFFFFF.toInt(), bold = true).apply {
+            setPadding(0, dp(4), 0, dp(2))
+        }
+        jblCard.addView(jblStatusText)
+        jblCard.addView(StudioUi.label(this, "Open this link in Chrome on the Android phone connected to your JBL PartyBox (no extra app needed!):", 11f, Palette.MUTED))
+        jblCard.addView(jblLinkText)
+        jblCard.addView(StudioUi.row(this).apply {
+            addView(StudioUi.button(this@MainActivity, "Copy JBL Link", primary = true, heightDp = 36) {
+                val url = jblServer?.bridgeUrl() ?: "http://${JblWebServer.localIpv4() ?: "tablet-ip"}:8090"
+                copyText("JBL Link", url)
+                toast("Copied: $url")
+            }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(4) } })
+            addView(StudioUi.button(this@MainActivity, "Refresh IP", heightDp = 36) {
+                jblLinkText.text = jblServer?.bridgeUrl() ?: "Connect Wi-Fi first"
+            }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) })
+        })
+        jblCard.addView(StudioUi.switchRow(this, "Enable JBL Wi-Fi Bridge", "Lets the Android phone stream songs to JBL in sync", prefs.jblBridgeEnabled) {
+            prefs.jblBridgeEnabled = it
+            if (it) initJblServer() else { jblServer?.stop(); jblServer = null }
+            jblLinkText.text = jblServer?.bridgeUrl() ?: "Bridge off"
+        })
+        jblCard.addView(StudioUi.switchRow(this, "Quiet Tablet Speaker in JBL Phone Mode", "Sound plays only on JBL PartyBox while online viewers hear clean 48 kHz music", prefs.jblBridgeMuteTablet) {
+            prefs.jblBridgeMuteTablet = it
+            if (prefs.audioMode == AudioMode.JBL_PHONE) AudioState.jblBridgeMuteTablet = it
+            musicPlayer.refreshMute()
+        })
+        col.addView(jblCard)
 
         // Mixer Levels & Pro DSP Card
         col.addView(StudioUi.sectionTitle(this, "Mixer & Voice Clarity"))
@@ -1167,6 +1327,10 @@ class MainActivity : Activity() {
 
     private fun onTick() {
         tickCount++
+        // Safely mirror ExoPlayer position on main thread for the JBL Android Phone HTTP bridge
+        if (AudioState.musicPlaying && ::musicPlayer.isInitialized) {
+            AudioState.musicPositionMs = musicPlayer.currentPositionMs()
+        }
         // Update VU meters @ 4 Hz
         if (::vuPhone.isInitialized) {
             vuPhone.setLevel(AudioState.phoneLevel)
@@ -1202,10 +1366,34 @@ class MainActivity : Activity() {
 
             setPill(
                 audioPill,
-                if (AudioState.muted) "MUTED" else if (AudioState.musicPlaying) "♪ Music On" else prefs.audioMode.label.substringBefore(" "),
+                if (AudioState.muted) "MUTED" else if (AudioState.musicPlaying) "♪ Music On" else prefs.audioMode.label.substringBefore(" ("),
                 if (AudioState.muted) Palette.ERROR else Palette.GOLD_LIGHT,
                 if (AudioState.muted) Palette.ERROR_BG else Palette.CARD_ALT
             )
+
+            if (::jblPill.isInitialized) {
+                val jblLinked = AudioState.isJblPhoneConnected()
+                when {
+                    jblLinked -> setPill(jblPill, "JBL ● Linked", Palette.LIVE, Palette.LIVE_BG)
+                    prefs.jblBridgeEnabled -> setPill(jblPill, "JBL Link Ready", Palette.GOLD_LIGHT, Palette.CARD_ALT)
+                    else -> setPill(jblPill, "JBL Off", Palette.MUTED, Palette.CARD_ALT)
+                }
+            }
+            if (::jblStatusText.isInitialized) {
+                val linked = AudioState.isJblPhoneConnected()
+                jblStatusText.text = when {
+                    linked -> "● Android JBL Phone CONNECTED & Synced!"
+                    prefs.jblBridgeEnabled -> "Waiting for Android JBL phone to open link…"
+                    else -> "Wi-Fi JBL Bridge is turned off"
+                }
+                jblStatusText.setTextColor(if (linked) Palette.LIVE else Palette.GOLD_LIGHT)
+            }
+            if (::jblLinkText.isInitialized) {
+                jblLinkText.text = jblServer?.bridgeUrl() ?: "Bridge off"
+            }
+            if (::iphoneBanner.isInitialized) {
+                iphoneBanner.visibility = if (prefs.phoneUrl.isEmpty() && currentScene == Scene.CAMERA && phase == "idle") View.VISIBLE else View.GONE
+            }
 
             // Silent alert if iPhone drops out for > 5s mid-live
             if (phase == "live" && hasPhone && prefs.audioMode != AudioMode.BACKUP && !phoneReceiving && !audioAlertShown) {
@@ -1284,8 +1472,14 @@ class MainActivity : Activity() {
         recBtn.text = if (isRecordingLocal) "● REC" else if (prefs.recordLocally) "Rec Auto" else "Rec Off"
         recBtn.setTextColor(if (isRecordingLocal) Palette.ERROR else Palette.CREAM)
 
+        val selCodes = (0..2).filter { prefs.isPlatformOn(it) }.map { Platform.byIndex(it).shortName }
+        val goLabel = when (selCodes.size) {
+            0 -> "GO LIVE"
+            3 -> "GO LIVE (ALL 3)"
+            else -> "GO LIVE (${selCodes.joinToString("+")})"
+        }
         liveBtn.text = when (phase) {
-            "idle" -> "GO LIVE"
+            "idle" -> goLabel
             "preparing" -> "PREPARING…"
             "outro" -> "STOP NOW"
             "stopping" -> "ENDING…"
@@ -2578,11 +2772,43 @@ class MainActivity : Activity() {
         }
         prefs.phoneUrl = url
         if (url.isNotEmpty() && prefs.audioMode == AudioMode.BACKUP) {
-            prefs.audioMode = AudioMode.STUDIO
-            AudioState.applyMode(AudioMode.STUDIO, prefs)
+            prefs.audioMode = AudioMode.JBL_PHONE
+            AudioState.applyMode(AudioMode.JBL_PHONE, prefs)
         }
         applyCameraSource()
         refreshAllUi()
+    }
+
+    private fun initJblServer() {
+        if (!prefs.jblBridgeEnabled) return
+        if (jblServer?.isRunning() == true) return
+        jblServer = JblWebServer(
+            context = this,
+            prefs = prefs,
+            getPositionMs = { AudioState.musicPositionMs },
+            onSongUploaded = { track ->
+                main.post {
+                    val list = prefs.getPlaylist().toMutableList()
+                    list.add(track)
+                    prefs.setPlaylist(list)
+                    musicPlayer.setPlaylist(list)
+                    refreshMusicUi()
+                    toast("Song received from JBL phone: ${track.title}")
+                }
+            },
+            onControl = { action ->
+                main.post {
+                    when (action) {
+                        "next" -> musicPlayer.next()
+                        "prev" -> musicPlayer.prev()
+                        "play" -> musicPlayer.play()
+                        "pause" -> musicPlayer.pause()
+                        else -> musicPlayer.togglePlayPause()
+                    }
+                    refreshMusicUi()
+                }
+            }
+        ).also { it.start() }
     }
 
     private fun scanQr() {
@@ -2607,48 +2833,47 @@ class MainActivity : Activity() {
 
     private fun findPhone(silentIfMissing: Boolean) {
         val current = prefs.phoneUrl.ifEmpty { "rtsp://admin:admin@0.0.0.0:8554/live" }
-        if (!silentIfMissing) toast("Scanning Wi-Fi for iPhone RTSP Camera…")
+        if (!silentIfMissing) toast("Scanning Wi-Fi for iPhone RTSP Camera (ports 8554 & 554)…")
         Thread {
             try {
                 val uri = URI(current)
                 val oldHost = uri.host ?: "0.0.0.0"
-                val port = if (uri.port > 0) uri.port else 8554
-                fun probe(ip: String) = runCatching {
-                    Socket().use { it.connect(InetSocketAddress(ip, port), 550) }
+                val oldPort = if (uri.port > 0) uri.port else 8554
+                fun probe(ip: String, port: Int) = runCatching {
+                    Socket().use { it.connect(InetSocketAddress(ip, port), 500) }
                     true
                 }.getOrDefault(false)
 
-                if (oldHost != "0.0.0.0" && probe(oldHost)) {
+                if (oldHost != "0.0.0.0" && probe(oldHost, oldPort)) {
                     main.post {
-                        if (!silentIfMissing) toast("iPhone already reachable at $oldHost:$port ✓")
+                        if (!silentIfMissing) toast("iPhone already reachable at $oldHost:$oldPort ✓")
                     }
                     return@Thread
                 }
 
-                val localIp = NetworkInterface.getNetworkInterfaces().toList()
-                    .filter { it.isUp && !it.isLoopback }
-                    .flatMap { it.inetAddresses.toList() }
-                    .firstOrNull { it is Inet4Address && it.isSiteLocalAddress }?.hostAddress
+                val localIp = JblWebServer.localIpv4()
                     ?: run {
                         main.post { if (!silentIfMissing) toast("Connect tablet to the same Wi-Fi as your iPhone") }
                         return@Thread
                     }
 
                 val prefix = localIp.substringBeforeLast('.')
-                val pool = Executors.newFixedThreadPool(36)
+                val ports = listOf(8554, 554)
+                val pool = Executors.newFixedThreadPool(40)
                 val found = (1..254).map { "$prefix.$it" }
-                    .map { ip -> pool.submit<String?> { if (probe(ip)) ip else null } }
+                    .flatMap { ip -> ports.map { p -> pool.submit<Pair<String, Int>?> { if (probe(ip, p)) ip to p else null } } }
                     .mapNotNull { runCatching { it.get() }.getOrNull() }
+                    .distinct()
                 pool.shutdown()
 
                 main.post {
                     when (found.size) {
-                        0 -> if (!silentIfMissing) toast("No iPhone found on port $port. Keep 'RTSP Camera' open and started on iPhone.")
-                        1 -> saveFoundIp(current, found[0], port)
+                        0 -> if (!silentIfMissing) toast("No iPhone found on Wi-Fi (8554/554). Keep 'RTSP Camera' open & started on iPhone.")
+                        1 -> saveFoundIp(current, found[0].first, found[0].second)
                         else -> {
-                            AlertDialog.Builder(this).setTitle("Choose your iPhone IP")
-                                .setItems(found.map { "$it:$port" }.toTypedArray()) { _, n ->
-                                    saveFoundIp(current, found[n], port)
+                            AlertDialog.Builder(this).setTitle("Choose your iPhone")
+                                .setItems(found.map { "${it.first}:${it.second}" }.toTypedArray()) { _, n ->
+                                    saveFoundIp(current, found[n].first, found[n].second)
                                 }.show()
                         }
                     }
@@ -2875,31 +3100,34 @@ class MainActivity : Activity() {
     }
 
     private fun showWiringGuide() {
-        val text = "BEST SETUP FOR FAR-AWAY iPHONE + AIRPODS + JBL PARTYBOX\n\n" +
-            "1. VIDEO & INSTRUCTOR VOICE (iPhone)\n" +
-            "   • Keep iPhone plugged into a charger on the tripod.\n" +
+        val jblUrl = jblServer?.bridgeUrl() ?: "http://<tablet-ip>:8090"
+        val text = "YOUR EXACT 3-DEVICE STUDIO SETUP\n\n" +
+            "1. iPHONE (Camera + AirPods Instructor Voice)\n" +
+            "   • Plug iPhone into charger on the tripod.\n" +
             "   • Connect AirPods to the iPhone (NOT the tablet).\n" +
-            "   • Open 'RTSP Camera' by suhong kim, choose 1080p, tap Start.\n" +
+            "   • Open 'RTSP Camera' by suhong kim → 1080p → tap Start.\n" +
             "   • Keep iPhone unlocked on the same Wi-Fi as Redmi Pad 2.\n" +
-            "   • Note: AirPods use noise cancellation, so they keep YOUR voice crystal clear while rejecting room echo!\n\n" +
-            "2. BACKGROUND MUSIC (JBL PartyBox — ZERO Echo!)\n" +
-            "   • Pair your JBL PartyBox via Bluetooth to the REDMI PAD 2 tablet (NOT the iPhone).\n" +
-            "   • Add your songs in Audio → Music Playlist.\n" +
-            "   • Select 'AirPods + JBL (Studio)' mode.\n" +
-            "   • Press Music ▶: the JBL plays loud music in the room while viewers online hear clean 48 kHz stereo music automatically ducked under your AirPods voice!\n\n" +
-            "3. ALTERNATIVE (If JBL plays from another device)\n" +
-            "   • Switch to 'iPhone + Room' mode and gently raise 'Tablet Room Mic' to capture JBL + students.\n\n" +
-            "4. LIP / BEAT SYNC\n" +
-            "   • If tablet music arrives slightly ahead of iPhone video, adjust 'Music Sync Delay' (try 150–300 ms).\n\n" +
-            "5. GOING LIVE & ENDING\n" +
-            "   • Tap GO LIVE → confirm → Intro plays automatically → Camera goes live → tap END LIVE → Ending screen plays → all connected platforms stop cleanly!"
+            "   • In My Live → Camera tab → tap Scan QR or Auto-Find.\n\n" +
+            "2. DEDICATED ANDROID PHONE + JBL PARTYBOX (Background Music)\n" +
+            "   • Keep that Android phone paired via Bluetooth to the JBL PartyBox.\n" +
+            "   • BEST (Zero Echo!): Open Chrome on that Android phone and visit:\n     $jblUrl\n" +
+            "     Tap 'Enable JBL Speaker Output' (you can also upload songs right from that phone!). Pick 'JBL Phone (Wi-Fi)' mode in Audio tab.\n" +
+            "     Your Redmi Pad 2 controls Play/Pause/Next/Volume while viewers hear studio 48 kHz stereo music ducked under your AirPods voice!\n" +
+            "   • IF PLAYING SPOTIFY / YOUTUBE MUSIC ON THAT PHONE:\n     Pick 'JBL Phone (Room Mic)' mode in Audio tab so the Redmi Pad 2 mic picks up JBL + students while AirPods capture your voice clearly.\n\n" +
+            "3. FLEXIBLE PLATFORMS (REDMI PAD 2)\n" +
+            "   • Live tab has 1-tap combos: YT, FB+IG, YT+IG, YT+FB, or All 3!\n" +
+            "   • The GO LIVE button always shows exactly where you're streaming.\n\n" +
+            "4. MINIMIZING THE APP\n" +
+            "   • Safe! LiveService keeps the stream alive, and reopening My Live immediately restores your camera preview with zero black screen."
         AlertDialog.Builder(this).setTitle("Studio Setup Guide").setMessage(text)
             .setPositiveButton("Got it", null).show()
     }
 
     private fun showAssistant() {
         val help = listOf(
-            "jbl music partybox bluetooth speaker song" to "Pair your JBL PartyBox to the Redmi Pad 2 via Bluetooth. Add your songs in Audio tab and select 'AirPods + JBL (Studio)' mode. Both the room and your online viewers get crystal-clear stereo music automatically ducked under your voice!",
+            "jbl music partybox bluetooth speaker song android phone" to "Keep your Android music phone paired to the JBL PartyBox! Open Chrome on that phone and visit the JBL Link shown in the Audio tab (http://<tablet-ip>:8090) — pick 'JBL Phone (Wi-Fi)' for zero-echo 48 kHz music synced across Wi-Fi! If playing Spotify/YouTube Music, pick 'JBL Phone (Room Mic)' mode.",
+            "black screen minimize background switch app resume" to "Fixed in v2.1! My Live keeps your stream running in the background and automatically restores your camera preview when you return. You can also tap the ↻ button under the preview anytime.",
+            "platform combo youtube facebook instagram only two" to "Use the 1-tap Quick Combos at the top of the Live tab: YT, FB+IG, YT+IG, YT+FB, or All 3! The GO LIVE button always shows exactly which platforms will start.",
             "airpods voice mic quiet far distance" to "Connect AirPods to the iPhone BEFORE pressing Start in RTSP Camera. If voice is quiet, turn up 'iPhone / AirPods Voice Boost' (up to 400%) and turn ON Auto Gain Control (AGC) in the Audio tab.",
             "students hear room echo" to "AirPods focus on your voice. To pick up distant students too, place the Redmi Pad 2 closer or switch to 'iPhone + Room' mode and gently raise 'Tablet Room Mic'.",
             "instagram auto live api" to "Instagram automation uses Meta Graph API v27.0! Link your IG Business/Creator account to your Facebook Page, grant instagram_basic + instagram_content_publish, then tap 'Connect Meta Token (Auto FB + IG)' in Accounts.",
@@ -3003,6 +3231,11 @@ class MainActivity : Activity() {
                 runCatching { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
             }
         }
+        if (::previewSurface.isInitialized) {
+            runCatching { previewSurface.holder.removeCallback(previewHolderCallback) }
+        }
+        jblServer?.stop()
+        jblServer = null
         if (::musicPlayer.isInitialized) musicPlayer.release()
         if (streamReady) {
             runCatching {

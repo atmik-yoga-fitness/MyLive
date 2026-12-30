@@ -51,6 +51,11 @@ object AudioState {
     @Volatile var musicTitle = "No tracks"
     @Volatile var musicIndex = 0
     @Volatile var musicCount = 0
+    @Volatile var musicPositionMs = 0L
+    @Volatile var musicRev = 1L
+    @Volatile var jblBridgeMuteTablet = false
+    @Volatile var jblBridgeActive = false
+    @Volatile var jblBridgeLastClientMs = 0L
 
     // Live VU levels (0f..1f)
     @Volatile var phoneLevel = 0f
@@ -71,22 +76,34 @@ object AudioState {
     fun isPhoneHearingVoice(): Boolean =
         SystemClock.elapsedRealtime() - phoneBuffer.lastSoundMs < 4000
 
+    fun isJblPhoneConnected(): Boolean =
+        jblBridgeActive && (SystemClock.elapsedRealtime() - jblBridgeLastClientMs < 4000)
+
     fun applyMode(mode: AudioMode, prefs: Prefs) {
         when (mode) {
-            AudioMode.STUDIO -> {
-                phoneVol = prefs.flt("phoneVol", 1.3f)
+            AudioMode.JBL_PHONE -> {
+                phoneVol = prefs.flt("phoneVol", 1.6f)
                 micVol = prefs.flt("micVol", 0f)
                 musicStreamVol = prefs.flt("musicVol", 0.35f)
+                jblBridgeMuteTablet = prefs.jblBridgeMuteTablet
             }
-            AudioMode.ROOM -> {
+            AudioMode.JBL_MIC -> {
+                phoneVol = prefs.flt("phoneVol", 1.7f)
+                micVol = prefs.flt("micVol", 0.85f).coerceAtLeast(0.5f)
+                musicStreamVol = prefs.flt("musicVol", 0.20f)
+                jblBridgeMuteTablet = false
+            }
+            AudioMode.STUDIO -> {
                 phoneVol = prefs.flt("phoneVol", 1.5f)
-                micVol = prefs.flt("micVol", 0.5f)
-                musicStreamVol = prefs.flt("musicVol", 0.25f)
+                micVol = prefs.flt("micVol", 0f)
+                musicStreamVol = prefs.flt("musicVol", 0.35f)
+                jblBridgeMuteTablet = false
             }
             AudioMode.BACKUP -> {
                 phoneVol = 0f
                 micVol = prefs.flt("micVol", 1.2f).coerceAtLeast(0.8f)
                 musicStreamVol = prefs.flt("musicVol", 0.35f)
+                jblBridgeMuteTablet = false
             }
         }
     }
@@ -148,18 +165,22 @@ class MusicPlayer(private val context: Context, private val onStateChanged: () -
         val p = ExoPlayer.Builder(context, BufferAudioSink.renderers(context, AudioState.musicBuffer))
             .setAudioAttributes(attrs, /* handleAudioFocus = */ false)
             .build()
-        p.volume = AudioState.musicSpeakerVol.coerceIn(0f, 1f)
+        p.volume = effectiveSpeakerVol()
         p.repeatMode = if (loopEnabled) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF
         p.shuffleModeEnabled = shuffleEnabled
         p.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 AudioState.musicPlaying = isPlaying
+                AudioState.musicPositionMs = p.currentPosition.coerceAtLeast(0L)
+                AudioState.musicRev++
                 if (!isPlaying) AudioState.musicBuffer.clear()
                 onStateChanged()
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 syncMetadata()
+                AudioState.musicPositionMs = 0L
+                AudioState.musicRev++
                 onStateChanged()
             }
 
@@ -290,18 +311,23 @@ class MusicPlayer(private val context: Context, private val onStateChanged: () -
         player?.shuffleModeEnabled = enabled
     }
 
+    fun currentPositionMs(): Long = player?.currentPosition?.coerceAtLeast(0L) ?: AudioState.musicPositionMs
+
+    private fun effectiveSpeakerVol(): Float {
+        if (AudioState.muted || AudioState.jblBridgeMuteTablet) return 0f
+        return if (duckedForMedia) AudioState.musicSpeakerVol * 0.12f else AudioState.musicSpeakerVol
+    }
+
     fun setSpeakerVolume(vol: Float) = runMain {
         val v = vol.coerceIn(0f, 1f)
         AudioState.musicSpeakerVol = v
-        if (!duckedForMedia) {
-            player?.volume = if (AudioState.muted) 0f else v
-        }
+        AudioState.musicRev++
+        player?.volume = effectiveSpeakerVol()
     }
 
     fun setDuckedForMedia(duck: Boolean) = runMain {
         duckedForMedia = duck
-        val target = if (AudioState.muted) 0f else if (duck) AudioState.musicSpeakerVol * 0.12f else AudioState.musicSpeakerVol
-        fadeSpeakerTo(target, 350L)
+        fadeSpeakerTo(effectiveSpeakerVol(), 350L)
     }
 
     private fun fadeSpeakerTo(target: Float, durationMs: Long) {
@@ -323,8 +349,8 @@ class MusicPlayer(private val context: Context, private val onStateChanged: () -
     }
 
     fun refreshMute() = runMain {
-        val target = if (AudioState.muted) 0f else if (duckedForMedia) AudioState.musicSpeakerVol * 0.12f else AudioState.musicSpeakerVol
-        player?.volume = target
+        player?.volume = effectiveSpeakerVol()
+        AudioState.musicRev++
     }
 
     fun release() = runMain {

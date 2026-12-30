@@ -59,15 +59,20 @@ enum class Scene(val label: String) {
 }
 
 enum class AudioMode(val id: String, val label: String, val summary: String) {
+    JBL_PHONE(
+        "jbl_phone",
+        "JBL Phone (Wi-Fi)",
+        "Best for JBL on a separate Android phone: zero-echo 48 kHz music synced over Wi-Fi to the JBL phone + crisp AirPods voice."
+    ),
+    JBL_MIC(
+        "jbl_mic",
+        "JBL Phone (Room Mic)",
+        "When the Android phone plays Spotify/YouTube Music to JBL: AirPods voice + Redmi Pad 2 mic picks up JBL & students."
+    ),
     STUDIO(
         "studio",
-        "AirPods + JBL (Studio)",
-        "Voice from iPhone AirPods + crisp 48 kHz music played from tablet to JBL PartyBox."
-    ),
-    ROOM(
-        "room",
-        "iPhone + Room",
-        "Voice & room sound from iPhone RTSP. Optional tablet mic slider blends room JBL/students."
+        "JBL on Tablet",
+        "Voice from iPhone AirPods + music played straight from Redmi Pad 2 Bluetooth to JBL PartyBox."
     ),
     BACKUP(
         "backup",
@@ -76,7 +81,7 @@ enum class AudioMode(val id: String, val label: String, val summary: String) {
     );
 
     companion object {
-        fun fromId(id: String?): AudioMode = entries.firstOrNull { it.id == id } ?: STUDIO
+        fun fromId(id: String?): AudioMode = entries.firstOrNull { it.id == id } ?: JBL_PHONE
     }
 }
 
@@ -161,8 +166,16 @@ class Prefs(context: Context) {
         set(v) = putStr("quality", v.id)
 
     var audioMode: AudioMode
-        get() = AudioMode.fromId(str("audioMode", if (phoneUrl.isNotEmpty()) "studio" else "backup"))
+        get() = AudioMode.fromId(str("audioMode", if (phoneUrl.isNotEmpty()) "jbl_phone" else "backup"))
         set(v) = putStr("audioMode", v.id)
+
+    var jblBridgeEnabled: Boolean
+        get() = bool("jblBridge", true)
+        set(v) = putBool("jblBridge", v)
+
+    var jblBridgeMuteTablet: Boolean
+        get() = bool("jblBridgeMuteTab", true)
+        set(v) = putBool("jblBridgeMuteTab", v)
 
     var recordLocally: Boolean
         get() = bool("recordLocal", false)

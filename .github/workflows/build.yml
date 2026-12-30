@@ -22,11 +22,11 @@ jobs:
           gradle --no-daemon assembleDebug
           cp app/build/outputs/apk/debug/app-debug.apk MyLive.apk
           VER=$((GITHUB_RUN_NUMBER+1))
-          NOTES="My Live 2.0.$GITHUB_RUN_NUMBER — Full YouTube, Facebook & Instagram Live API automation, Studio Audio Mixer (AirPods + JBL PartyBox + Auto-Ducking + AGC), built-in Intro/BRB/Ending slates, Foreground Service reliability, and redesigned Redmi Pad 2 Studio UI."
+          NOTES="My Live 2.1.$GITHUB_RUN_NUMBER — Fixed black screen/camera drop when minimizing app (lifecycle-safe preview reattach), added Dedicated Android Phone → JBL PartyBox Wi-Fi Music Bridge (zero-echo 48 kHz synced stream at :8090 + Room Mic preset), 1-tap platform combo presets (YT Only, FB+IG, YT+IG, YT+FB, All 3), dynamic GO LIVE label, iPhone-first 4-step camera guide, and multi-port (8554/554) Wi-Fi auto-discovery."
           if gh release view "v$VER" >/dev/null 2>&1; then
             gh release upload "v$VER" MyLive.apk --clobber
           else
-            gh release create "v$VER" MyLive.apk --title "My Live $VER (v2.0.$GITHUB_RUN_NUMBER)" --notes "$NOTES"
+            gh release create "v$VER" MyLive.apk --title "My Live $VER (v2.1.$GITHUB_RUN_NUMBER)" --notes "$NOTES"
           fi
         env:
           KEYSTORE: ${{ secrets.KEYSTORE }}
