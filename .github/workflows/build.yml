@@ -9,14 +9,25 @@ jobs:
       - uses: actions/checkout@v4
       - run: if [ -f MyLive.zip ]; then unzip -o MyLive.zip; fi
       - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: 17 }
+        with:
+          distribution: temurin
+          java-version: 17
       - uses: gradle/actions/setup-gradle@v4
-        with: { gradle-version: 9.7.1 }
-      - run: |
+        with:
+          gradle-version: 9.7.1
+      - name: Build signed APK and publish release
+        run: |
+          set -e
           echo "$KEYSTORE" | base64 -d > key.p12
-          gradle assembleDebug
+          gradle --no-daemon assembleDebug
           cp app/build/outputs/apk/debug/app-debug.apk MyLive.apk
-          gh release create "v$((GITHUB_RUN_NUMBER+1))" MyLive.apk --title "My Live $((GITHUB_RUN_NUMBER+1))" --notes "New version"
+          VER=$((GITHUB_RUN_NUMBER+1))
+          NOTES="My Live 2.0.$GITHUB_RUN_NUMBER — Full YouTube, Facebook & Instagram Live API automation, Studio Audio Mixer (AirPods + JBL PartyBox + Auto-Ducking + AGC), built-in Intro/BRB/Ending slates, Foreground Service reliability, and redesigned Redmi Pad 2 Studio UI."
+          if gh release view "v$VER" >/dev/null 2>&1; then
+            gh release upload "v$VER" MyLive.apk --clobber
+          else
+            gh release create "v$VER" MyLive.apk --title "My Live $VER (v2.0.$GITHUB_RUN_NUMBER)" --notes "$NOTES"
+          fi
         env:
           KEYSTORE: ${{ secrets.KEYSTORE }}
           KEYPASS: ${{ secrets.KEYPASS }}
