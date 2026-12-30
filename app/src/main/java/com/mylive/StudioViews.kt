@@ -138,13 +138,13 @@ object StudioUi {
 
     fun sectionTitle(ctx: Context, title: String): TextView =
         label(ctx, title, 12f, Palette.GOLD_DARK, bold = true).apply {
-            setPadding(dp(ctx, 2), dp(10), dp(ctx, 2), dp(3))
+            setPadding(dp(ctx, 2), dp(ctx, 10), dp(ctx, 2), dp(ctx, 3))
         }
 
     fun badge(ctx: Context, text: String, fg: Int, bg: Int): TextView =
         label(ctx, text, 11f, fg, bold = true).apply {
             background = rounded(bg, 20, (fg and 0x00FFFFFF) or 0x44000000, 1, ctx)
-            setPadding(dp(ctx, 10), dp(4), dp(10), dp(4))
+            setPadding(dp(ctx, 10), dp(ctx, 4), dp(ctx, 10), dp(ctx, 4))
             gravity = Gravity.CENTER
         }
 
@@ -163,7 +163,7 @@ object StudioUi {
         minHeight = dp(ctx, heightDp)
         minimumHeight = dp(ctx, heightDp)
         stateListAnimator = null
-        setPadding(dp(ctx, 12), dp(6), dp(ctx, 12), dp(6))
+        setPadding(dp(ctx, 12), dp(ctx, 6), dp(ctx, 12), dp(ctx, 6))
         when {
             danger -> {
                 setTextColor(0xFFFFFFFF.toInt())
