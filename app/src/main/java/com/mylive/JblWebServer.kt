@@ -286,19 +286,19 @@ class JblWebServer(
 <title>My Live — JBL PartyBox Receiver</title>
 <style>
   *{box-sizing:border-box}
-  body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#0b0a0e;color:#f5e6b8;padding:20px;display:flex;flex-direction:column;align-items:center;min-height:100vh}
-  .card{width:100%;max-width:440px;background:#17151f;border:1px solid rgba(212,175,55,.45);border-radius:18px;padding:22px;margin:10px 0;text-align:center}
-  h1{color:#f7e08a;font-size:20px;margin:0 0 6px;letter-spacing:.08em}
-  .sub{color:#a89f86;font-size:13px;margin:0 0 14px}
-  .status{display:inline-block;padding:6px 14px;border-radius:20px;font-size:12px;font-weight:700;background:#23202d;color:#d4af37;margin-bottom:14px}
-  .ok{background:#0f2e1a;color:#4ade80}
-  .track{font-size:16px;font-weight:700;margin:10px 0;min-height:22px;color:#fff}
+  body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#f8f5ee;color:#1e1b16;padding:20px;display:flex;flex-direction:column;align-items:center;min-height:100vh}
+  .card{width:100%;max-width:440px;background:#ffffff;border:1px solid #e3dac4;border-radius:18px;padding:22px;margin:10px 0;text-align:center;box-shadow:0 4px 16px rgba(0,0,0,.05)}
+  h1{color:#9b7114;font-size:20px;margin:0 0 6px;letter-spacing:.04em}
+  .sub{color:#6b6353;font-size:13px;margin:0 0 14px}
+  .status{display:inline-block;padding:6px 14px;border-radius:20px;font-size:12px;font-weight:700;background:#fff4e0;color:#b45309;margin-bottom:14px}
+  .ok{background:#eafbf0;color:#15803d}
+  .track{font-size:16px;font-weight:700;margin:10px 0;min-height:22px;color:#1e1b16}
   button,.upload{width:100%;border:none;border-radius:12px;padding:15px;font-size:15px;font-weight:700;cursor:pointer;margin:6px 0}
-  .primary{background:linear-gradient(135deg,#f7e08a,#d4af37,#9f7418);color:#16130b}
-  .alt{background:#23202d;color:#f5e6b8;border:1px solid rgba(212,175,55,.35)}
+  .primary{background:linear-gradient(135deg,#e3b94e,#c99a2e,#9b7114);color:#ffffff}
+  .alt{background:#f1ece0;color:#1e1b16;border:1px solid #e3dac4}
   .row{display:flex;gap:8px}
   input[type=file]{display:none}
-  .tip{font-size:12px;color:#a89f86;text-align:left;line-height:1.5}
+  .tip{font-size:13px;color:#4a4337;text-align:left;line-height:1.55}
 </style>
 </head>
 <body>

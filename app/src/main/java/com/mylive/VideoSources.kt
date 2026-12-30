@@ -375,12 +375,12 @@ class SlateVideoSource(
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val badgePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Palette.GOLD_LIGHT
+        color = 0xFFF7E08A.toInt()
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
     }
     private val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Palette.CREAM
+        color = Palette.SLATE_TEXT
         textAlign = Paint.Align.LEFT
         typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
     }
@@ -390,7 +390,7 @@ class SlateVideoSource(
         typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
     }
     private val footerPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Palette.GOLD
+        color = 0xFFE3B94E.toInt()
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
     }
@@ -511,7 +511,7 @@ class SlateVideoSource(
         ringPaint.color = 0x66D4AF37
         ringPaint.strokeWidth = minDim * 0.007f
         c.drawCircle(cx, ringY, r, ringPaint)
-        ringPaint.color = Palette.GOLD_LIGHT
+        ringPaint.color = 0xFFF7E08A.toInt()
         ringPaint.strokeWidth = minDim * 0.003f
         val arcR = r * 1.18f
         val sweep = if (durationSec > 0) 360f * progress else 100f
@@ -520,7 +520,7 @@ class SlateVideoSource(
 
         // Center dot orbit accent
         val dotAngle = Math.toRadians((elapsedMs / 18.0) % 360.0)
-        fillPaint.color = Palette.GOLD_LIGHT
+        fillPaint.color = 0xFFF7E08A.toInt()
         c.drawCircle(cx + (arcR * cos(dotAngle)).toFloat(), ringY + (arcR * sin(dotAngle)).toFloat(), minDim * 0.008f, fillPaint)
 
         // Brand emblem letter/lotus mark

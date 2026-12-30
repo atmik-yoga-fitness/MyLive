@@ -18,10 +18,7 @@ import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
 
-/**
- * Container that keeps the live camera/slate preview locked strictly to 16:9 or 9:16
- * inside any tablet split size, preventing squishing or distortion.
- */
+/** Keeps the live camera/slate preview locked strictly to 16:9 or 9:16 with zero distortion. */
 class AspectFrameLayout(context: Context, private var aspectRatio: Float = 16f / 9f) : FrameLayout(context) {
     fun setAspectRatio(ratio: Float) {
         aspectRatio = ratio
@@ -52,20 +49,20 @@ class AspectFrameLayout(context: Context, private var aspectRatio: Float = 16f /
     }
 }
 
-/** Smooth studio VU audio level bar with green → amber → red gradient and peak hold marker. */
+/** Friendly, bright audio level bar so you can instantly see when voice or music is arriving. */
 class VuMeterView(context: Context) : View(context) {
     private var level = 0f
     private var peak = 0f
-    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF24212D.toInt() }
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFE9E2D2.toInt() }
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val peakPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.GOLD_LIGHT }
+    private val peakPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.GOLD_DARK }
     private val rect = RectF()
     private var shaderWidth = 0f
 
     fun setLevel(value: Float) {
         val v = value.coerceIn(0f, 1f)
         level = v
-        if (v > peak) peak = v else peak = (peak - 0.025f).coerceAtLeast(v)
+        peak = if (v > peak) v else (peak - 0.025f).coerceAtLeast(v)
         invalidate()
     }
 
@@ -81,7 +78,7 @@ class VuMeterView(context: Context) : View(context) {
             shaderWidth = w
             fillPaint.shader = LinearGradient(
                 0f, 0f, w, 0f,
-                intArrayOf(Palette.LIVE, 0xFF84CC16.toInt(), Palette.WARN, Palette.ERROR),
+                intArrayOf(Palette.LIVE, 0xFF65A30D.toInt(), Palette.WARN, Palette.ERROR),
                 floatArrayOf(0f, 0.58f, 0.80f, 1f),
                 Shader.TileMode.CLAMP
             )
@@ -98,7 +95,7 @@ class VuMeterView(context: Context) : View(context) {
     }
 }
 
-/** Shared Obsidian & Gold UI component builders. */
+/** Shared bright sunlit studio UI helpers. */
 object StudioUi {
     fun dp(ctx: Context, v: Int): Int = (v * ctx.resources.displayMetrics.density).toInt()
 
@@ -120,7 +117,8 @@ object StudioUi {
             orientation = LinearLayout.VERTICAL
             val p = dp(ctx, padDp)
             setPadding(p, p, p, p)
-            background = rounded(fill, 14, stroke, 1, ctx)
+            background = rounded(fill, 16, stroke, 1, ctx)
+            elevation = dp(ctx, 1).toFloat()
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(ctx, 5), 0, dp(ctx, 5)) }
         }
 
@@ -139,15 +137,14 @@ object StudioUi {
         }
 
     fun sectionTitle(ctx: Context, title: String): TextView =
-        label(ctx, title.uppercase(), 11f, Palette.GOLD, bold = true).apply {
-            letterSpacing = 0.12f
-            setPadding(dp(ctx, 2), dp(ctx, 8), dp(ctx, 2), dp(ctx, 4))
+        label(ctx, title, 12f, Palette.GOLD_DARK, bold = true).apply {
+            setPadding(dp(ctx, 2), dp(10), dp(ctx, 2), dp(3))
         }
 
     fun badge(ctx: Context, text: String, fg: Int, bg: Int): TextView =
         label(ctx, text, 11f, fg, bold = true).apply {
-            background = rounded(bg, 20, fg and 0x55FFFFFF, 1, ctx)
-            setPadding(dp(ctx, 10), dp(ctx, 4), dp(ctx, 10), dp(ctx, 4))
+            background = rounded(bg, 20, (fg and 0x00FFFFFF) or 0x44000000, 1, ctx)
+            setPadding(dp(ctx, 10), dp(4), dp(10), dp(4))
             gravity = Gravity.CENTER
         }
 
@@ -165,14 +162,15 @@ object StudioUi {
         typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         minHeight = dp(ctx, heightDp)
         minimumHeight = dp(ctx, heightDp)
-        setPadding(dp(ctx, 12), dp(ctx, 6), dp(ctx, 12), dp(ctx, 6))
+        stateListAnimator = null
+        setPadding(dp(ctx, 12), dp(6), dp(ctx, 12), dp(6))
         when {
             danger -> {
                 setTextColor(0xFFFFFFFF.toInt())
                 background = gradient(intArrayOf(0xFFEF4444.toInt(), Palette.ERROR), 12, ctx)
             }
             primary -> {
-                setTextColor(Palette.DARK_TEXT)
+                setTextColor(0xFFFFFFFF.toInt())
                 background = gradient(intArrayOf(Palette.GOLD_LIGHT, Palette.GOLD, Palette.GOLD_DARK), 12, ctx)
             }
             else -> {
@@ -199,16 +197,16 @@ object StudioUi {
         }
         val sw = Switch(ctx).apply {
             isChecked = checked
-            thumbTintList = ColorStateList.valueOf(if (checked) Palette.GOLD else 0xFF888888.toInt())
-            trackTintList = ColorStateList.valueOf(if (checked) 0x66D4AF37 else 0x33FFFFFF)
+            thumbTintList = ColorStateList.valueOf(if (checked) Palette.GOLD else 0xFF9E988C.toInt())
+            trackTintList = ColorStateList.valueOf(if (checked) 0x88E3B94E.toInt() else 0x44000000)
             setOnCheckedChangeListener { _, on ->
-                thumbTintList = ColorStateList.valueOf(if (on) Palette.GOLD else 0xFF888888.toInt())
-                trackTintList = ColorStateList.valueOf(if (on) 0x66D4AF37 else 0x33FFFFFF)
+                thumbTintList = ColorStateList.valueOf(if (on) Palette.GOLD else 0xFF9E988C.toInt())
+                trackTintList = ColorStateList.valueOf(if (on) 0x88E3B94E.toInt() else 0x44000000)
                 onChange(on)
             }
         }
         return row(ctx).apply {
-            setPadding(0, dp(ctx, 4), 0, dp(ctx, 4))
+            setPadding(0, dp(ctx, 5), 0, dp(ctx, 5))
             addView(textCol)
             addView(sw)
         }
@@ -223,16 +221,16 @@ object StudioUi {
         onChange: (Int) -> Unit,
         onCommit: (Int) -> Unit
     ): Pair<LinearLayout, SeekBar> {
-        val valText = label(ctx, format(initial), 12f, Palette.GOLD, bold = true)
+        val valText = label(ctx, format(initial), 12f, Palette.GOLD_DARK, bold = true)
         val header = row(ctx).apply {
-            addView(label(ctx, title, 12f, Palette.CREAM, bold = true), LinearLayout.LayoutParams(0, -2, 1f))
+            addView(label(ctx, title, 13f, Palette.CREAM, bold = true), LinearLayout.LayoutParams(0, -2, 1f))
             addView(valText)
         }
         val seek = SeekBar(ctx).apply {
             this.max = max
             progress = initial.coerceIn(0, max)
             progressTintList = ColorStateList.valueOf(Palette.GOLD)
-            thumbTintList = ColorStateList.valueOf(Palette.GOLD_LIGHT)
+            thumbTintList = ColorStateList.valueOf(Palette.GOLD_DARK)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar, value: Int, fromUser: Boolean) {
                     valText.text = format(value)

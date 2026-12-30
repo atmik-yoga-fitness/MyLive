@@ -1,19 +1,20 @@
 <resources>
-  <style name="Gold" parent="android:Theme.Material.NoActionBar">
-    <item name="android:colorAccent">#D4AF37</item>
-    <item name="android:colorPrimary">#D4AF37</item>
-    <item name="android:colorPrimaryDark">#0B0A0E</item>
-    <item name="android:windowBackground">#0B0A0E</item>
-    <item name="android:statusBarColor">#0B0A0E</item>
-    <item name="android:navigationBarColor">#0B0A0E</item>
-    <item name="android:textColorPrimary">#F5E6B8</item>
-    <item name="android:textColorSecondary">#B8AE94</item>
+  <style name="Gold" parent="android:Theme.Material.Light.NoActionBar">
+    <item name="android:colorAccent">#B8860B</item>
+    <item name="android:colorPrimary">#B8860B</item>
+    <item name="android:colorPrimaryDark">#F8F5EE</item>
+    <item name="android:windowBackground">#F8F5EE</item>
+    <item name="android:statusBarColor">#FFFFFF</item>
+    <item name="android:navigationBarColor">#F8F5EE</item>
+    <item name="android:windowLightStatusBar">true</item>
+    <item name="android:textColorPrimary">#1E1B16</item>
+    <item name="android:textColorSecondary">#6B6353</item>
     <item name="android:alertDialogTheme">@style/GoldDialog</item>
   </style>
-  <style name="GoldDialog" parent="android:Theme.Material.Dialog.Alert">
-    <item name="android:colorAccent">#D4AF37</item>
-    <item name="android:colorBackgroundFloating">#17151C</item>
-    <item name="android:textColorPrimary">#F5E6B8</item>
-    <item name="android:textColorSecondary">#B8AE94</item>
+  <style name="GoldDialog" parent="android:Theme.Material.Light.Dialog.Alert">
+    <item name="android:colorAccent">#B8860B</item>
+    <item name="android:colorBackgroundFloating">#FFFFFF</item>
+    <item name="android:textColorPrimary">#1E1B16</item>
+    <item name="android:textColorSecondary">#6B6353</item>
   </style>
 </resources>

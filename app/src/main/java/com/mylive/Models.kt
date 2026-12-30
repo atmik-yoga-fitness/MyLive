@@ -8,30 +8,35 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** Unified Obsidian & Luxury Gold studio palette. */
+/** Bright, warm sunlit ivory & studio gold palette — crisp, friendly, and effortless to read. */
 object Palette {
-    const val BG = 0xFF0B0A0E.toInt()
-    const val SURFACE = 0xFF141219.toInt()
-    const val CARD = 0xFF1A1822.toInt()
-    const val CARD_ALT = 0xFF23202D.toInt()
-    const val BORDER = 0x38D4AF37.toInt()
-    const val BORDER_STRONG = 0xAAD4AF37.toInt()
-    const val GOLD = 0xFFD4AF37.toInt()
-    const val GOLD_LIGHT = 0xFFF7E08A.toInt()
-    const val GOLD_DARK = 0xFF9F7418.toInt()
-    const val CREAM = 0xFFF5E6B8.toInt()
-    const val MUTED = 0xFFA59B82.toInt()
-    const val DARK_TEXT = 0xFF16130B.toInt()
-    const val LIVE = 0xFF16A34A.toInt()
-    const val LIVE_BG = 0xFF0F2E1A.toInt()
-    const val WARN = 0xFFD97706.toInt()
-    const val WARN_BG = 0xFF2F2009.toInt()
-    const val ERROR = 0xFFDC2626.toInt()
-    const val ERROR_BG = 0xFF331111.toInt()
-    const val INFO = 0xFF3B82F6.toInt()
-    const val YT = 0xFFEF4444.toInt()
-    const val FB = 0xFF3B82F6.toInt()
-    const val IG = 0xFFE1306C.toInt()
+    const val BG = 0xFFF8F5EE.toInt()          // Sunlit warm ivory
+    const val SURFACE = 0xFFFFFFFF.toInt()     // Pure crisp white
+    const val CARD = 0xFFFFFFFF.toInt()        // Crisp white card
+    const val CARD_ALT = 0xFFF1ECE0.toInt()    // Soft warm stone surface
+    const val GOLD_TINT = 0xFFFFF8E1.toInt()   // Soft sunlit gold highlight
+    const val BORDER = 0xFFE3DAC4.toInt()      // Clean warm divider
+    const val BORDER_STRONG = 0xFFC99A2E.toInt()
+    const val GOLD = 0xFFC99A2E.toInt()        // Rich readable studio gold
+    const val GOLD_LIGHT = 0xFFE3B94E.toInt()
+    const val GOLD_DARK = 0xFF9B7114.toInt()
+    const val CREAM = 0xFF1E1B16.toInt()       // Primary readable dark espresso text
+    const val MUTED = 0xFF6B6353.toInt()       // Friendly secondary warm gray
+    const val DARK_TEXT = 0xFFFFFFFF.toInt()   // High-contrast white text on gold/dark pills
+    const val LIVE = 0xFF15803D.toInt()        // Clear forest green
+    const val LIVE_BG = 0xFFEAFBF0.toInt()     // Soft mint green tint
+    const val WARN = 0xFFB45309.toInt()        // Clear amber
+    const val WARN_BG = 0xFFFFF4E0.toInt()     // Soft warm amber tint
+    const val ERROR = 0xFFDC2626.toInt()       // Clear coral red
+    const val ERROR_BG = 0xFFFEECEC.toInt()    // Soft blush tint
+    const val INFO = 0xFF2563EB.toInt()        // Clear royal blue
+    const val INFO_BG = 0xFFEEF4FF.toInt()     // Soft sky blue tint
+    const val YT = 0xFFDC2626.toInt()
+    const val FB = 0xFF2563EB.toInt()
+    const val IG = 0xFFDB2777.toInt()
+    // Dark cinema colors reserved ONLY for viewer-facing video slates (Intro / BRB / Ending)
+    const val SLATE_BG = 0xFF141118.toInt()
+    const val SLATE_TEXT = 0xFFF6E7BD.toInt()
 }
 
 enum class Platform(
@@ -53,31 +58,67 @@ enum class Platform(
 
 enum class Scene(val label: String) {
     CAMERA("Camera"),
-    INTRO("Intro"),
-    BRB("BRB"),
+    INTRO("Welcome"),
+    BRB("Pause"),
     OUTRO("Ending")
+}
+
+/**
+ * Three clear video framing modes:
+ * - WIDE_16_9: Standard landscape 1920x1080 (best for YouTube & Facebook wide lives).
+ * - WIDE_IN_TALL: Full uncropped 16:9 wide camera centered inside a 9:16 vertical screen!
+ *   Ideal when going live on Instagram + YouTube/Facebook together — nobody gets cropped!
+ * - TALL_9_16: Full-screen vertical 1080x1920 (YouTube Shorts Live, Facebook Reels, Instagram Reels!).
+ */
+enum class ShapeMode(val id: String, val shortLabel: String, val label: String, val desc: String, val isVerticalOutput: Boolean) {
+    WIDE_16_9(
+        "wide",
+        "Wide 16:9",
+        "Wide (16:9)",
+        "Normal wide TV/laptop view. Best for YouTube & Facebook.",
+        false
+    ),
+    WIDE_IN_TALL(
+        "wide_in_tall",
+        "Wide in Tall",
+        "Wide inside Tall",
+        "Full 16:9 wide picture inside a vertical 9:16 screen. Best for Instagram + YouTube together!",
+        true
+    ),
+    TALL_9_16(
+        "tall",
+        "Shorts 9:16",
+        "Tall (Shorts / Reels)",
+        "Full vertical screen for YouTube Shorts, Facebook Reels & Instagram Reels.",
+        true
+    );
+
+    companion object {
+        fun fromId(id: String?, legacyVertical: Boolean): ShapeMode =
+            entries.firstOrNull { it.id == id } ?: if (legacyVertical) TALL_9_16 else WIDE_IN_TALL
+    }
 }
 
 enum class AudioMode(val id: String, val label: String, val summary: String) {
     JBL_PHONE(
         "jbl_phone",
-        "JBL Phone (Wi-Fi)",
-        "Best for JBL on a separate Android phone: zero-echo 48 kHz music synced over Wi-Fi to the JBL phone + crisp AirPods voice."
+        "JBL Android Phone",
+        "Best for your setup! Tablet stays silent downstairs while the upstairs Android phone plays songs on JBL and online viewers hear clean music + teacher's AirPods voice."
     ),
     JBL_MIC(
         "jbl_mic",
-        "JBL Phone (Room Mic)",
-        "When the Android phone plays Spotify/YouTube Music to JBL: AirPods voice + Redmi Pad 2 mic picks up JBL & students."
+        "Room Mic (Spotify)",
+        "Only use if this tablet is sitting near the JBL speaker in the yoga room."
     ),
     STUDIO(
         "studio",
         "JBL on Tablet",
-        "Voice from iPhone AirPods + music played straight from Redmi Pad 2 Bluetooth to JBL PartyBox."
+        "Use only if the JBL PartyBox is Bluetooth-connected directly to this Redmi Pad 2."
     ),
     BACKUP(
         "backup",
         "Tablet Mic Backup",
-        "Emergency failover: uses Redmi Pad 2 microphone + music playlist directly."
+        "Emergency backup: uses this tablet's own microphone if the iPhone AirPods stop."
     );
 
     companion object {
@@ -86,9 +127,9 @@ enum class AudioMode(val id: String, val label: String, val summary: String) {
 }
 
 enum class QualityPreset(val id: String, val label: String, val width: Int, val height: Int, val bitrate: Int, val fps: Int) {
-    SAVER("saver", "720p Saver (2.5 Mbps)", 1280, 720, 2_500_000, 30),
-    BALANCED("balanced", "1080p Balanced (4 Mbps)", 1920, 1080, 4_000_000, 30),
-    HIGH("high", "1080p High (6 Mbps)", 1920, 1080, 6_000_000, 30);
+    SAVER("saver", "720p Smooth (2.5 Mbps)", 1280, 720, 2_500_000, 30),
+    BALANCED("balanced", "1080p Clear (4 Mbps)", 1920, 1080, 4_000_000, 30),
+    HIGH("high", "1080p Ultra (6 Mbps)", 1920, 1080, 6_000_000, 30);
 
     companion object {
         fun fromId(id: String?): QualityPreset = entries.firstOrNull { it.id == id } ?: BALANCED
@@ -109,8 +150,7 @@ object AppLog {
     private val entries = ArrayDeque<String>(MAX)
     private val fmt = SimpleDateFormat("HH:mm:ss", Locale.US)
 
-    @Volatile
-    var onUpdate: (() -> Unit)? = null
+    @Volatile var onUpdate: (() -> Unit)? = null
 
     fun i(tag: String, msg: String) = add("INFO", tag, msg)
     fun w(tag: String, msg: String) = add("WARN", tag, msg)
@@ -127,13 +167,13 @@ object AppLog {
     }
 
     fun dump(): String = synchronized(entries) {
-        if (entries.isEmpty()) "No log entries yet." else entries.joinToString("\n")
+        if (entries.isEmpty()) "No events recorded yet." else entries.joinToString("\n")
     }
 
     fun clear() = synchronized(entries) { entries.clear() }
 }
 
-/** Clean typed wrapper around SharedPreferences with backward-compatible keys. */
+/** Clean typed wrapper around SharedPreferences (100% backward-compatible with v1 & v2). */
 class Prefs(context: Context) {
     val sp: SharedPreferences = context.getSharedPreferences("mylive", Context.MODE_PRIVATE)
 
@@ -149,9 +189,16 @@ class Prefs(context: Context) {
     fun putLng(key: String, value: Long) { sp.edit().putLong(key, value).apply() }
     fun remove(key: String) { sp.edit().remove(key).apply() }
 
+    var shapeMode: ShapeMode
+        get() = ShapeMode.fromId(str("shapeMode").ifEmpty { null }, bool("vertical", false))
+        set(v) {
+            putStr("shapeMode", v.id)
+            putBool("vertical", v.isVerticalOutput)
+        }
+
     var vertical: Boolean
-        get() = bool("vertical", false)
-        set(v) = putBool("vertical", v)
+        get() = shapeMode.isVerticalOutput
+        set(v) { shapeMode = if (v) ShapeMode.TALL_9_16 else ShapeMode.WIDE_16_9 }
 
     var cameraRotation: Int
         get() = int("camRot", 0)
@@ -166,7 +213,7 @@ class Prefs(context: Context) {
         set(v) = putStr("quality", v.id)
 
     var audioMode: AudioMode
-        get() = AudioMode.fromId(str("audioMode", if (phoneUrl.isNotEmpty()) "jbl_phone" else "backup"))
+        get() = AudioMode.fromId(str("audioMode", "jbl_phone"))
         set(v) = putStr("audioMode", v.id)
 
     var jblBridgeEnabled: Boolean
@@ -189,7 +236,7 @@ class Prefs(context: Context) {
         get() = bool("pinEnabled", str("pin").isNotEmpty())
         set(v) = putBool("pinEnabled", v)
 
-    // Platform helpers (backward-compatible with v1.x keys)
+    // Platform helpers
     fun urlKey(i: Int) = if (i == 2) "igurl" else "url$i"
     fun serverUrl(i: Int): String = str(urlKey(i)).ifEmpty { Platform.byIndex(i).defaultUrl }
     fun streamKey(i: Int): String = str("key$i")
@@ -206,25 +253,13 @@ class Prefs(context: Context) {
         return own.ifEmpty { str("thumb") }
     }
 
-    fun visibility(i: Int): String = str("vis$i").ifEmpty {
-        when (i) {
-            0 -> "Public"
-            1 -> "Public"
-            else -> "Public"
-        }
-    }
+    fun visibility(i: Int): String = str("vis$i").ifEmpty { "Public" }
 
-    // YouTube auto state
     fun isYouTubeAutoReady(): Boolean = bool("ytConnected", false) && streamKey(0).isNotEmpty()
-
-    // Facebook auto state
     fun isFacebookAutoReady(): Boolean = str("fbPage").isNotEmpty() && str("fbToken").isNotEmpty()
-
-    // Instagram auto state (uses Meta Graph API v27.0)
     fun igToken(): String = str("igToken").ifEmpty { str("fbUserToken") }.ifEmpty { str("fbToken") }
     fun isInstagramAutoReady(): Boolean = str("igUserId").isNotEmpty() && igToken().isNotEmpty()
 
-    // Active / scheduled broadcast IDs (persisted for crash recovery)
     var activeYtBroadcastId: String
         get() = str("activeYtId")
         set(v) = putStr("activeYtId", v)
@@ -286,7 +321,6 @@ class Prefs(context: Context) {
         get() = bool("useSlateFallback", true)
         set(v) = putBool("useSlateFallback", v)
 
-    // Music Playlist persistence (also migrates legacy single "music" URI)
     fun getPlaylist(): List<PlaylistTrack> {
         val raw = str("playlist")
         val list = mutableListOf<PlaylistTrack>()
@@ -296,7 +330,7 @@ class Prefs(context: Context) {
                 for (i in 0 until arr.length()) {
                     val o = arr.getJSONObject(i)
                     val u = o.optString("uri")
-                    if (u.isNotEmpty()) list.add(PlaylistTrack(u, o.optString("title", "Track ${i + 1}")))
+                    if (u.isNotEmpty()) list.add(PlaylistTrack(u, o.optString("title", "Song ${i + 1}")))
                 }
             }
         }

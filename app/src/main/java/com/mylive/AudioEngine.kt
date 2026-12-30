@@ -83,7 +83,7 @@ object AudioState {
         when (mode) {
             AudioMode.JBL_PHONE -> {
                 phoneVol = prefs.flt("phoneVol", 1.6f)
-                micVol = prefs.flt("micVol", 0f)
+                micVol = 0f // Host tablet is downstairs — keep tablet mic off so only teacher's AirPods are heard!
                 musicStreamVol = prefs.flt("musicVol", 0.35f)
                 jblBridgeMuteTablet = prefs.jblBridgeMuteTablet
             }

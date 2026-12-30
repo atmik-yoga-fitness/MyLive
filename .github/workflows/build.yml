@@ -22,11 +22,11 @@ jobs:
           gradle --no-daemon assembleDebug
           cp app/build/outputs/apk/debug/app-debug.apk MyLive.apk
           VER=$((GITHUB_RUN_NUMBER+1))
-          NOTES="My Live 2.1.$GITHUB_RUN_NUMBER — Fixed black screen/camera drop when minimizing app (lifecycle-safe preview reattach), added Dedicated Android Phone → JBL PartyBox Wi-Fi Music Bridge (zero-echo 48 kHz synced stream at :8090 + Room Mic preset), 1-tap platform combo presets (YT Only, FB+IG, YT+IG, YT+FB, All 3), dynamic GO LIVE label, iPhone-first 4-step camera guide, and multi-port (8554/554) Wi-Fi auto-discovery."
+          NOTES="My Live 3.0.$GITHUB_RUN_NUMBER — Bright sunlit easy-to-understand UI designed for Host (tablet downstairs) + Teacher (iPhone + AirPods upstairs) + JBL Android phone, true Wide-in-Tall (16:9 inside 9:16 for Instagram/YT/FB!) plus Tall 9:16 Shorts/Reels mode, built-in draggable Floating AI Coach with real-time step-by-step guidance & Hinglish/English chat, simplified Sound controls, and black-screen-free background streaming."
           if gh release view "v$VER" >/dev/null 2>&1; then
             gh release upload "v$VER" MyLive.apk --clobber
           else
-            gh release create "v$VER" MyLive.apk --title "My Live $VER (v2.1.$GITHUB_RUN_NUMBER)" --notes "$NOTES"
+            gh release create "v$VER" MyLive.apk --title "My Live $VER (v3.0.$GITHUB_RUN_NUMBER)" --notes "$NOTES"
           fi
         env:
           KEYSTORE: ${{ secrets.KEYSTORE }}
