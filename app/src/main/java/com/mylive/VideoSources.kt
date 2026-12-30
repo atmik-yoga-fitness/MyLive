@@ -350,8 +350,8 @@ class MediaFileVideoSource(
  */
 class SlateVideoSource(
     private val context: Context,
-    private val width: Int,
-    private val height: Int,
+    private val slateWidth: Int,
+    private val slateHeight: Int,
     private val vertical: Boolean,
     private val studioName: String,
     private val title: String,
@@ -399,7 +399,7 @@ class SlateVideoSource(
 
     override fun start(surfaceTexture: SurfaceTexture) {
         this.surfaceTexture = surfaceTexture
-        surfaceTexture.setDefaultBufferSize(width, height)
+        surfaceTexture.setDefaultBufferSize(slateWidth, slateHeight)
         AudioState.mediaAudioPriority = false
         finished.set(false)
         running = true
@@ -427,12 +427,12 @@ class SlateVideoSource(
                 BitmapFactory.decodeStream(it, null, opts)
             }
             var sample = 1
-            while (opts.outWidth / sample > width * 2 && opts.outHeight / sample > height * 2) sample *= 2
+            while (opts.outWidth / sample > slateWidth * 2 && opts.outHeight / sample > slateHeight * 2) sample *= 2
             val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
             val raw = context.contentResolver.openInputStream(Uri.parse(imageUri))?.use {
                 BitmapFactory.decodeStream(it, null, decodeOpts)
             } ?: return@runCatching null
-            val scaled = centerCrop(raw, width, height)
+            val scaled = centerCrop(raw, slateWidth, slateHeight)
             if (scaled !== raw) raw.recycle()
             scaled
         }.getOrNull()
@@ -480,8 +480,8 @@ class SlateVideoSource(
     }
 
     private fun render(c: Canvas, elapsedMs: Long, progress: Float) {
-        val w = width.toFloat()
-        val h = height.toFloat()
+        val w = slateWidth.toFloat()
+        val h = slateHeight.toFloat()
         val minDim = min(w, h)
 
         val bg = bgBitmap
