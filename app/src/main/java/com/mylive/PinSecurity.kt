@@ -207,7 +207,12 @@ object PinSecurity {
 
     /** Call inside a background thread because PBKDF2 uses 120k iterations. */
     @Synchronized
-    fun verifyPin(context: Context, prefs: Prefs, input: String): PinCheckResult {
+    fun verifyPin(
+        context: Context,
+        prefs: Prefs,
+        input: String,
+        resetLockoutOnSuccess: Boolean = true
+    ): PinCheckResult {
         val activeLock = remainingLockoutMs(context, prefs)
         if (activeLock > 0L) {
             val stage = currentStage(prefs).coerceAtLeast(1)
@@ -217,16 +222,19 @@ object PinSecurity {
         val saved = prefs.str(KEY_PIN)
         if (matchesStoredPin(input, saved)) {
             val editor = prefs.sp.edit()
-                .putInt(KEY_WRONG, 0)
-                .putInt(KEY_STAGE, 0)
-                .putLong(KEY_DURATION_MS, 0L)
-                .putLong(KEY_UNTIL_ELAPSED, 0L)
-                .putLong(KEY_UNTIL_WALL, 0L)
-                .putLong(KEY_LAST_REM_MS, 0L)
-                .putLong(KEY_LAST_WALL, 0L)
-                .putInt(KEY_BOOT_COUNT, -1)
                 .putBoolean(KEY_PIN_ENABLED, true)
                 .putBoolean(KEY_PIN_EXPLICIT_OFF, false)
+            if (resetLockoutOnSuccess) {
+                editor
+                    .putInt(KEY_WRONG, 0)
+                    .putInt(KEY_STAGE, 0)
+                    .putLong(KEY_DURATION_MS, 0L)
+                    .putLong(KEY_UNTIL_ELAPSED, 0L)
+                    .putLong(KEY_UNTIL_WALL, 0L)
+                    .putLong(KEY_LAST_REM_MS, 0L)
+                    .putLong(KEY_LAST_WALL, 0L)
+                    .putInt(KEY_BOOT_COUNT, -1)
+            }
             // Silently upgrade legacy SHA-256 / plaintext PIN to salted PBKDF2
             if (!saved.startsWith("pbkdf2$")) {
                 editor.putString(KEY_PIN, hashPinPbkdf2(input))
@@ -261,6 +269,56 @@ object PinSecurity {
             attemptsLeft = MAX_ATTEMPTS_PER_CYCLE - wrong,
             nextLockMinutes = nextLockMinutes(prefs)
         )
+    }
+
+    /** Records a failed Face Lock attempt using the exact same 3 -> 30m -> 40m -> 50m -> 60m lockout. */
+    @Synchronized
+    fun recordFailedAttempt(context: Context, prefs: Prefs): PinCheckResult {
+        val activeLock = remainingLockoutMs(context, prefs)
+        if (activeLock > 0L) {
+            val stage = currentStage(prefs).coerceAtLeast(1)
+            return PinCheckResult.LockedOut(activeLock, lockoutMinutesForStage(stage), stage)
+        }
+        val wrong = wrongAttempts(prefs) + 1
+        if (wrong >= MAX_ATTEMPTS_PER_CYCLE) {
+            val nextStage = (currentStage(prefs) + 1).coerceAtMost(MAX_LOCK_STAGE)
+            val mins = lockoutMinutesForStage(nextStage)
+            val durMs = mins * 60_000L
+            val curBoot = currentBootCount(context)
+            val curElapsed = SystemClock.elapsedRealtime()
+            val curWall = System.currentTimeMillis()
+            prefs.sp.edit()
+                .putInt(KEY_WRONG, 0)
+                .putInt(KEY_STAGE, nextStage)
+                .putLong(KEY_DURATION_MS, durMs)
+                .putInt(KEY_BOOT_COUNT, curBoot)
+                .putLong(KEY_UNTIL_ELAPSED, curElapsed + durMs)
+                .putLong(KEY_UNTIL_WALL, curWall + durMs)
+                .putLong(KEY_LAST_REM_MS, durMs)
+                .putLong(KEY_LAST_WALL, curWall)
+                .commit()
+            return PinCheckResult.LockedOut(durMs, mins, nextStage)
+        }
+        prefs.sp.edit().putInt(KEY_WRONG, wrong).commit()
+        return PinCheckResult.Wrong(
+            attemptsLeft = MAX_ATTEMPTS_PER_CYCLE - wrong,
+            nextLockMinutes = nextLockMinutes(prefs)
+        )
+    }
+
+    /** Resets strikes and escalation tier ONLY after full authentication (PIN + Face Lock). */
+    @Synchronized
+    fun markFullUnlockSuccess(prefs: Prefs) {
+        prefs.sp.edit()
+            .putInt(KEY_WRONG, 0)
+            .putInt(KEY_STAGE, 0)
+            .putLong(KEY_DURATION_MS, 0L)
+            .putLong(KEY_UNTIL_ELAPSED, 0L)
+            .putLong(KEY_UNTIL_WALL, 0L)
+            .putLong(KEY_LAST_REM_MS, 0L)
+            .putLong(KEY_LAST_WALL, 0L)
+            .putInt(KEY_BOOT_COUNT, -1)
+            .commit()
     }
 
     /** Saves a newly created or changed PIN using salted PBKDF2 and resets lockout state. */

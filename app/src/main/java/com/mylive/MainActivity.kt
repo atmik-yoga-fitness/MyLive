@@ -26,6 +26,7 @@ import android.speech.RecognizerIntent
 import android.text.InputType
 import android.text.method.PasswordTransformationMethod
 import android.view.Gravity
+import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
@@ -159,6 +160,12 @@ class MainActivity : Activity() {
     private lateinit var pinSubmitBtn: Button
     private var changePinBtn: Button? = null
     private var turnOffPinBtn: Button? = null
+    private var manageFacesBtn: Button? = null
+
+    // Face Lock (two-factor after PIN) state
+    private var faceGateActive = false
+    private var faceManageModeActive = false
+    private var faceLockController: FaceLockController? = null
 
     // UI references
     private lateinit var previewSurface: SurfaceView
@@ -228,11 +235,18 @@ class MainActivity : Activity() {
             PinSecurity.remainingLockoutMs(this, prefs, persistSnapshot = true)
             stopPinLockTicker()
         }
+        if (faceGateActive) {
+            faceLockController?.onPause()
+        }
         super.onPause()
     }
 
     override fun onResume() {
         super.onResume()
+        if (faceGateActive) {
+            faceLockController?.onResume()
+            return
+        }
         if (pinGateActive) {
             refreshPinGateUi()
             startPinLockTickerIfNeeded()
@@ -349,6 +363,11 @@ class MainActivity : Activity() {
     override fun onBackPressed() = handleBackPress()
 
     private fun handleBackPress() {
+        if (faceGateActive) {
+            if (faceManageModeActive) closeFaceGateAndOpenStudio()
+            else finish()
+            return
+        }
         if (pinGateActive) {
             finish(); return
         }
@@ -384,6 +403,10 @@ class MainActivity : Activity() {
     private fun startGate() {
         if (unlocked) { buildStudio(); return }
         if (!PinSecurity.shouldRequireGateOnLaunch(prefs)) {
+            if (FaceSecurity.enrolledCount(this) > 0) {
+                startFaceGate(verifyFirst = true, firstTimeSetup = false, managingFromStudio = false)
+                return
+            }
             unlocked = true; buildStudio(); return
         }
 
@@ -681,9 +704,8 @@ class MainActivity : Activity() {
                     pinGateActive = false
                     stopPinLockTicker()
                     pinSetupFirst = null
-                    unlocked = true
-                    toast("Studio PIN saved securely ✓")
-                    buildStudio()
+                    toast("Studio PIN saved ✓ Now set up Face Lock!")
+                    startFaceGate(verifyFirst = false, firstTimeSetup = true, managingFromStudio = false)
                 }
             }.start()
             return
@@ -702,8 +724,10 @@ class MainActivity : Activity() {
 
         pinChecking = true
         refreshPinGateUi("Checking…", Palette.MUTED)
+        val hasFaces = FaceSecurity.enrolledCount(this) > 0
         Thread {
-            val res = PinSecurity.verifyPin(this, prefs, entered)
+            // Do NOT clear strikes/lock stage until BOTH PIN and Face Lock succeed!
+            val res = PinSecurity.verifyPin(this, prefs, entered, resetLockoutOnSuccess = !hasFaces)
             main.post {
                 if (isDestroyed || isFinishing) return@post
                 pinChecking = false
@@ -712,8 +736,11 @@ class MainActivity : Activity() {
                     is PinCheckResult.Success -> {
                         pinGateActive = false
                         stopPinLockTicker()
-                        unlocked = true
-                        buildStudio()
+                        if (hasFaces) {
+                            startFaceGate(verifyFirst = true, firstTimeSetup = false, managingFromStudio = false)
+                        } else {
+                            startFaceGate(verifyFirst = false, firstTimeSetup = true, managingFromStudio = false)
+                        }
                     }
                     is PinCheckResult.Wrong -> {
                         val msg = "Wrong PIN — ${res.attemptsLeft} ${if (res.attemptsLeft == 1) "try" else "tries"} left. Next lockout: ${res.nextLockMinutes} min."
@@ -728,6 +755,118 @@ class MainActivity : Activity() {
                 }
             }
         }.start()
+    }
+
+    private fun displayRotationDeg(): Int {
+        val r = if (Build.VERSION.SDK_INT >= 30) display?.rotation ?: Surface.ROTATION_0
+        else @Suppress("DEPRECATION") windowManager.defaultDisplay.rotation
+        return when (r) {
+            Surface.ROTATION_90 -> 90
+            Surface.ROTATION_180 -> 180
+            Surface.ROTATION_270 -> 270
+            else -> 0
+        }
+    }
+
+    private fun startFaceGate(verifyFirst: Boolean, firstTimeSetup: Boolean, managingFromStudio: Boolean) {
+        faceGateActive = true
+        faceManageModeActive = managingFromStudio
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+
+        var controller: FaceLockController? = null
+        controller = FaceLockController(
+            context = this,
+            prefs = prefs,
+            displayRotationDeg = { displayRotationDeg() },
+            onVerified = { who ->
+                if (managingFromStudio) {
+                    // Passed live Face Lock check -> now allow adding/removing faces!
+                    controller?.showManageSetup(firstTime = false)
+                } else {
+                    PinSecurity.markFullUnlockSuccess(prefs)
+                    toast("Welcome, $who ✓")
+                    closeFaceGateAndOpenStudio()
+                }
+            },
+            onVerifyFailed = { reason ->
+                val res = PinSecurity.recordFailedAttempt(this, prefs)
+                when (res) {
+                    is PinCheckResult.LockedOut -> {
+                        toast("3 wrong tries reached! Locked for ${res.lockMinutes} minutes.")
+                        faceLockController?.close(); faceLockController = null
+                        faceGateActive = false; faceManageModeActive = false
+                        unlocked = false
+                        startGate()
+                    }
+                    is PinCheckResult.Wrong -> {
+                        toast("$reason (${res.attemptsLeft} ${if (res.attemptsLeft == 1) "try" else "tries"} left)")
+                        if (managingFromStudio) {
+                            closeFaceGateAndOpenStudio()
+                        } else {
+                            main.postDelayed({
+                                if (faceGateActive && !isDestroyed && !isFinishing) {
+                                    controller?.startVerify(res.attemptsLeft)
+                                }
+                            }, 1300L)
+                        }
+                    }
+                    is PinCheckResult.Success -> {}
+                }
+            },
+            onSetupDone = {
+                PinSecurity.markFullUnlockSuccess(prefs)
+                closeFaceGateAndOpenStudio()
+            },
+            onCancelManage = {
+                closeFaceGateAndOpenStudio()
+            }
+        )
+        faceLockController?.close()
+        faceLockController = controller
+        setContentView(controller.root)
+        if (verifyFirst) {
+            controller.startVerify(PinSecurity.attemptsLeft(prefs).coerceAtLeast(1))
+        } else {
+            controller.showManageSetup(firstTime = firstTimeSetup)
+        }
+    }
+
+    private fun closeFaceGateAndOpenStudio() {
+        faceLockController?.close()
+        faceLockController = null
+        faceGateActive = false
+        faceManageModeActive = false
+        unlocked = true
+        // Wait briefly so HyperOS/Android camera HAL fully releases the front camera before preview attaches
+        main.postDelayed({
+            if (!isDestroyed && !isFinishing) buildStudio()
+        }, 200L)
+    }
+
+    private fun openFaceManagerFromMore() {
+        if (phase != "idle") {
+            toast("End the live broadcast before changing Face Lock.")
+            return
+        }
+        val openManager: () -> Unit = {
+            main.removeCallbacks(ticker)
+            jblServer?.stop(); jblServer = null
+            if (streamReady) { runCatching { stream.release() }; streamReady = false }
+            val hasFaces = FaceSecurity.enrolledCount(this) > 0
+            // Wait briefly so studio camera HAL closes cleanly before Face Lock front camera opens
+            main.postDelayed({
+                if (!isDestroyed && !isFinishing) {
+                    startFaceGate(verifyFirst = hasFaces, firstTimeSetup = false, managingFromStudio = true)
+                }
+            }, 200L)
+        }
+        if (PinSecurity.hasPin(prefs)) {
+            verifyCurrentPinThen("Enter current PIN to manage Face Lock", resetLockoutOnSuccess = false) { openManager() }
+        } else {
+            toast("Set a Studio PIN first to protect Face Lock.")
+            changePinDialog()
+        }
     }
 
     // ─── Build Bright, Easy-to-Use Studio ───
@@ -1534,7 +1673,12 @@ class MainActivity : Activity() {
             addView(changePinBtn)
             addView(turnOffPinBtn)
         })
-        secCard.addView(StudioUi.label(this, "PIN lockout: 3 wrong tries → 30m → 40m → 50m → 60m max.", 10f, Palette.MUTED).apply { setPadding(0, dp(2), 0, dp(4)) })
+        val fCount = FaceSecurity.enrolledCount(this)
+        manageFacesBtn = StudioUi.button(this, "Face Lock: $fCount/${FaceSecurity.MAX_FACES} Faces (Add / Remove)", primary = fCount == 0, heightDp = 38) {
+            openFaceManagerFromMore()
+        }
+        secCard.addView(manageFacesBtn)
+        secCard.addView(StudioUi.label(this, "PIN + live Face Lock (${FaceSecurity.strictness(prefs).label}) • 3 wrong tries → 30m → 40m → 50m → 60m max.", 10f, Palette.MUTED).apply { setPadding(0, dp(2), 0, dp(4)) })
         logTextView = StudioUi.label(this, AppLog.dump(), 10f, Palette.MUTED).apply { typeface = Typeface.MONOSPACE; maxLines = 8 }
         secCard.addView(ScrollView(this).apply { addView(logTextView); layoutParams = LinearLayout.LayoutParams(-1, dp(100)) })
         secCard.addView(StudioUi.row(this).apply {
@@ -2489,7 +2633,7 @@ class MainActivity : Activity() {
         turnOffPinBtn?.visibility = if (has) View.VISIBLE else View.GONE
     }
 
-    private fun verifyCurrentPinThen(title: String, onVerified: () -> Unit) {
+    private fun verifyCurrentPinThen(title: String, resetLockoutOnSuccess: Boolean = true, onVerified: () -> Unit) {
         val rem = PinSecurity.remainingLockoutMs(this, prefs)
         if (rem > 0L) {
             toast("Locked! Try again in ${PinSecurity.formatRemaining(rem)}")
@@ -2498,7 +2642,7 @@ class MainActivity : Activity() {
         askText(title, 2) { entered ->
             if (entered.isEmpty()) return@askText
             Thread {
-                val res = PinSecurity.verifyPin(this, prefs, entered)
+                val res = PinSecurity.verifyPin(this, prefs, entered, resetLockoutOnSuccess = resetLockoutOnSuccess)
                 main.post {
                     if (isDestroyed || isFinishing) return@post
                     when (res) {
@@ -2545,6 +2689,13 @@ class MainActivity : Activity() {
 
     private fun turnOffPinDialog() {
         if (!PinSecurity.hasPin(prefs)) return
+        if (FaceSecurity.enrolledCount(this) > 0) {
+            AlertDialog.Builder(this)
+                .setTitle("Face Lock is Active")
+                .setMessage("PIN + Face Lock work together for full security. Remove your enrolled faces in 'Face Lock' first if you really want to turn off PIN.")
+                .setPositiveButton("OK", null).show()
+            return
+        }
         AlertDialog.Builder(this)
             .setTitle("Turn Off Studio PIN?")
             .setMessage("Anyone using this tablet will be able to open My Live without a PIN. Enter your current PIN to confirm.")
@@ -2617,6 +2768,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         stopPinLockTicker()
+        faceLockController?.close(); faceLockController = null
         main.removeCallbacksAndMessages(null)
         AppLog.onUpdate = null
         if (::previewSurface.isInitialized) runCatching { previewSurface.holder.removeCallback(previewHolderCallback) }

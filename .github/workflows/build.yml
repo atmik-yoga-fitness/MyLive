@@ -15,6 +15,16 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 9.7.1
+      - name: Download and verify MobileFaceNet model
+        run: |
+          set -e
+          mkdir -p app/src/main/assets
+          curl -fsSL "https://raw.githubusercontent.com/MCarlomagno/FaceRecognitionAuth/82372440f26d699e13996014a01805f925dbcdbb/assets/mobilefacenet.tflite" -o app/src/main/assets/mobilefacenet.tflite
+          ACTUAL_SIZE=$(wc -c < app/src/main/assets/mobilefacenet.tflite)
+          ACTUAL_BLOB=$(git hash-object app/src/main/assets/mobilefacenet.tflite)
+          echo "Model size=$ACTUAL_SIZE blob=$ACTUAL_BLOB"
+          test "$ACTUAL_SIZE" -eq 5233552
+          test "$ACTUAL_BLOB" = "057b98506a7fe9fb8ac8e64464bcacd6439084eb"
       - name: Build signed APK and publish release
         run: |
           set -e
@@ -22,11 +32,11 @@ jobs:
           gradle --no-daemon assembleDebug
           cp app/build/outputs/apk/debug/app-debug.apk MyLive.apk
           VER=$((GITHUB_RUN_NUMBER+1))
-          NOTES="My Live 3.2.$GITHUB_RUN_NUMBER — Added hardened Studio PIN security with PBKDF2-HMAC-SHA256 hashing, screenshot-blocked PIN screen, tamper-resistant escalating lockout (3 wrong attempts -> 30 min -> 40 min -> 50 min -> 60 min max), reboot/clock-change protection, and current-PIN verification for Change/Turn Off PIN."
+          NOTES="My Live 3.3.$GITHUB_RUN_NUMBER — Added two-factor PIN + on-device Face Lock (up to 3 encrypted faces, e.g. Me + Mom) with MobileFaceNet 192-d face recognition (LiteRT), ML Kit active anti-spoof liveness (blink + randomized left/right/smile challenge + motion/exposure checks + 3-frame match), Android Keystore AES-256-GCM encrypted embeddings (zero photos stored), and shared 3-strike escalating lockout (30m -> 40m -> 50m -> 60m max)."
           if gh release view "v$VER" >/dev/null 2>&1; then
             gh release upload "v$VER" MyLive.apk --clobber
           else
-            gh release create "v$VER" MyLive.apk --title "My Live $VER (v3.2.$GITHUB_RUN_NUMBER)" --notes "$NOTES"
+            gh release create "v$VER" MyLive.apk --title "My Live $VER (v3.3.$GITHUB_RUN_NUMBER)" --notes "$NOTES"
           fi
         env:
           KEYSTORE: ${{ secrets.KEYSTORE }}
