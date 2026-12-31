@@ -140,6 +140,26 @@ class MainActivity : Activity() {
     private var preparedQuality = QualityPreset.BALANCED
     private var showAdvancedSound = false
 
+    // PIN Gate & escalating lockout state
+    private var pinGateActive = false
+    private var pinChecking = false
+    private var pinUseLetters = false
+    private var pinSetupFirst: String? = null
+    private var pinLockTickRunnable: Runnable? = null
+    private lateinit var pinTitleText: TextView
+    private lateinit var pinSubText: TextView
+    private lateinit var pinStatusBadge: TextView
+    private lateinit var pinCountdownText: TextView
+    private lateinit var pinAttemptsText: TextView
+    private lateinit var pinTierRow: LinearLayout
+    private lateinit var pinInput: EditText
+    private lateinit var pinShowCheck: CheckBox
+    private lateinit var pinKeypadToggle: Button
+    private lateinit var pinFeedbackText: TextView
+    private lateinit var pinSubmitBtn: Button
+    private var changePinBtn: Button? = null
+    private var turnOffPinBtn: Button? = null
+
     // UI references
     private lateinit var previewSurface: SurfaceView
     private lateinit var aspectFrame: AspectFrameLayout
@@ -203,8 +223,21 @@ class MainActivity : Activity() {
         }
     }
 
+    override fun onPause() {
+        if (pinGateActive) {
+            PinSecurity.remainingLockoutMs(this, prefs, persistSnapshot = true)
+            stopPinLockTicker()
+        }
+        super.onPause()
+    }
+
     override fun onResume() {
         super.onResume()
+        if (pinGateActive) {
+            refreshPinGateUi()
+            startPinLockTickerIfNeeded()
+            return
+        }
         if (streamReady && ::previewSurface.isInitialized) {
             main.postDelayed({
                 if (!isDestroyed && !isFinishing) {
@@ -316,6 +349,9 @@ class MainActivity : Activity() {
     override fun onBackPressed() = handleBackPress()
 
     private fun handleBackPress() {
+        if (pinGateActive) {
+            finish(); return
+        }
         if (::aiCoach.isInitialized && aiCoach.isOpen()) {
             aiCoach.closeAllPanels(); return
         }
@@ -343,25 +379,355 @@ class MainActivity : Activity() {
         }
     }
 
-    // ─── PIN Gate ───
-
-    private fun hashPin(pin: String): String =
-        MessageDigest.getInstance("SHA-256").digest("mylive:$pin".toByteArray())
-            .joinToString("") { "%02x".format(it) }
+    // ─── Hardened Studio PIN Gate (3 attempts -> 30m -> 40m -> 50m -> 60m max) ───
 
     private fun startGate() {
-        if (unlocked || !prefs.pinEnabled) { unlocked = true; buildStudio(); return }
-        val saved = prefs.str("pin")
-        askText(if (saved.isEmpty()) "Create a Studio PIN (4+ digits)" else "Enter your Studio PIN", 1, cancelable = false) { pin ->
-            if (saved.isEmpty()) {
-                if (pin.length < 4) { toast("Please enter at least 4 digits"); startGate() }
-                else { prefs.putStr("pin", hashPin(pin)); prefs.pinEnabled = true; unlocked = true; buildStudio() }
-            } else if (saved == hashPin(pin) || saved == pin) {
-                prefs.putStr("pin", hashPin(pin)); unlocked = true; buildStudio()
+        if (unlocked) { buildStudio(); return }
+        if (!PinSecurity.shouldRequireGateOnLaunch(prefs)) {
+            unlocked = true; buildStudio(); return
+        }
+
+        pinGateActive = true
+        pinChecking = false
+        pinSetupFirst = null
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+
+        val root = FrameLayout(this).apply { setBackgroundColor(Palette.BG) }
+        root.setOnApplyWindowInsetsListener { v, insets ->
+            if (Build.VERSION.SDK_INT >= 30) {
+                val sys = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                v.setPadding(sys.left, sys.top, sys.right, sys.bottom)
             } else {
-                toast("Wrong PIN — try again"); startGate()
+                @Suppress("DEPRECATION")
+                v.setPadding(insets.systemWindowInsetLeft, insets.systemWindowInsetTop, insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
+            }
+            insets
+        }
+
+        pinStatusBadge = StudioUi.badge(this, "LOCKED", Palette.GOLD_DARK, Palette.GOLD_TINT)
+        pinTitleText = StudioUi.label(this, "Enter Your Studio PIN", 22f, Palette.CREAM, bold = true).apply { gravity = Gravity.CENTER }
+        pinSubText = StudioUi.label(this, "Only you can unlock My Live on this tablet.", 12f, Palette.MUTED).apply { gravity = Gravity.CENTER }
+        pinCountdownText = StudioUi.label(this, "", 38f, Palette.ERROR, bold = true).apply {
+            typeface = Typeface.MONOSPACE
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            setPadding(0, dp(6), 0, dp(2))
+        }
+        pinAttemptsText = StudioUi.label(this, "", 12f, Palette.MUTED, bold = true).apply { gravity = Gravity.CENTER }
+        pinTierRow = StudioUi.row(this, Gravity.CENTER)
+        pinInput = EditText(this).apply {
+            hint = "Enter PIN / Password"
+            textSize = 20f
+            gravity = Gravity.CENTER
+            setTextColor(Palette.CREAM)
+            setHintTextColor(Palette.MUTED)
+            background = StudioUi.rounded(Palette.CARD_ALT, 14, Palette.BORDER, 1, this@MainActivity)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            transformationMethod = PasswordTransformationMethod.getInstance()
+            setOnEditorActionListener { _, _, _ -> submitPinGate(); true }
+        }
+        pinShowCheck = CheckBox(this).apply {
+            text = "Show"
+            setTextColor(Palette.CREAM)
+            setOnCheckedChangeListener { _, on ->
+                pinInput.transformationMethod = if (on) null else PasswordTransformationMethod.getInstance()
+                pinInput.setSelection(pinInput.text.length)
             }
         }
+        pinKeypadToggle = StudioUi.button(this, "Use ABC", heightDp = 34) {
+            pinUseLetters = !pinUseLetters
+            pinInput.inputType = if (pinUseLetters) {
+                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            } else {
+                InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            }
+            pinInput.transformationMethod = if (pinShowCheck.isChecked) null else PasswordTransformationMethod.getInstance()
+            pinInput.setSelection(pinInput.text.length)
+            pinKeypadToggle.text = if (pinUseLetters) "Use 123" else "Use ABC"
+        }.apply {
+            textSize = 11f
+            layoutParams = LinearLayout.LayoutParams(-2, -2)
+        }
+        pinFeedbackText = StudioUi.label(this, "", 12f, Palette.ERROR, bold = true).apply {
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        pinSubmitBtn = StudioUi.button(this, "UNLOCK STUDIO", primary = true, heightDp = 48) { submitPinGate() }.apply {
+            textSize = 15f
+        }
+
+        val cardW = dp(460).coerceAtMost(resources.displayMetrics.widthPixels - dp(32))
+        val card = StudioUi.card(this, Palette.SURFACE, Palette.GOLD, 22).apply {
+            elevation = dp(8).toFloat()
+            layoutParams = LinearLayout.LayoutParams(cardW, -2).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                topMargin = dp(18)
+                bottomMargin = dp(18)
+            }
+            addView(StudioUi.label(this@MainActivity, "✦ ATMIK STUDIO SECURITY", 11f, Palette.GOLD_DARK, bold = true).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, 0, 0, dp(8))
+            })
+            addView(LinearLayout(this@MainActivity).apply {
+                gravity = Gravity.CENTER
+                addView(pinStatusBadge)
+            })
+            addView(pinTitleText.apply { setPadding(0, dp(10), 0, dp(2)) })
+            addView(pinSubText)
+            addView(pinCountdownText)
+            addView(pinAttemptsText.apply { setPadding(0, dp(6), 0, dp(6)) })
+            addView(pinTierRow.apply { setPadding(0, 0, 0, dp(10)) })
+            addView(pinInput, LinearLayout.LayoutParams(-1, -2))
+            addView(StudioUi.row(this@MainActivity).apply {
+                setPadding(0, dp(4), 0, dp(4))
+                addView(pinShowCheck, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(pinKeypadToggle)
+            })
+            addView(pinFeedbackText)
+            addView(pinSubmitBtn.apply { layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) } })
+            addView(StudioUi.label(
+                this@MainActivity,
+                "3 wrong tries → 30 min → 40 min → 50 min → 60 min (max).",
+                11f, Palette.MUTED
+            ).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, dp(10), 0, 0)
+            })
+        }
+
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                addView(card)
+            })
+        }
+        root.addView(scroll, FrameLayout.LayoutParams(-1, -1))
+        setContentView(root)
+
+        refreshPinGateUi()
+        startPinLockTickerIfNeeded()
+    }
+
+    private fun renderPinTierChips(activeStage: Int, lockedOut: Boolean) {
+        pinTierRow.removeAllViews()
+        listOf(1 to "30m", 2 to "40m", 3 to "50m", 4 to "60m max").forEachIndexed { idx, (st, label) ->
+            val isCurrent = lockedOut && activeStage == st
+            val isPast = activeStage > st || (!lockedOut && activeStage >= st)
+            val fg = when {
+                isCurrent -> 0xFFFFFFFF.toInt()
+                isPast -> Palette.WARN
+                else -> Palette.MUTED
+            }
+            val bg = when {
+                isCurrent -> Palette.ERROR
+                isPast -> Palette.WARN_BG
+                else -> Palette.CARD_ALT
+            }
+            pinTierRow.addView(StudioUi.badge(this, if (isCurrent) "⏱ $label" else label, fg, bg).apply {
+                textSize = 10f
+                setPadding(dp(8), dp(3), dp(8), dp(3))
+                layoutParams = LinearLayout.LayoutParams(-2, -2).apply {
+                    if (idx < 3) rightMargin = dp(6)
+                }
+            })
+        }
+    }
+
+    private fun refreshPinGateUi(feedback: String? = null, feedbackColor: Int = Palette.ERROR) {
+        if (!pinGateActive || !::pinTitleText.isInitialized) return
+        val hasPin = PinSecurity.hasPin(prefs)
+        val remMs = if (hasPin) PinSecurity.remainingLockoutMs(this, prefs) else 0L
+        val lockedOut = remMs > 0L
+        val stage = PinSecurity.currentStage(prefs)
+        val left = PinSecurity.attemptsLeft(prefs)
+        val nextMin = PinSecurity.nextLockMinutes(prefs)
+
+        renderPinTierChips(stage, lockedOut)
+
+        if (lockedOut) {
+            val activeMin = PinSecurity.lockoutMinutesForStage(stage.coerceAtLeast(1))
+            val capTag = if (stage >= PinSecurity.MAX_LOCK_STAGE) " (MAX)" else ""
+            pinStatusBadge.text = "LOCKED • $activeMin MIN WAIT$capTag"
+            pinStatusBadge.setTextColor(Palette.ERROR)
+            pinStatusBadge.background = StudioUi.rounded(Palette.ERROR_BG, 20, Palette.ERROR, 1, this)
+            pinTitleText.text = "Too Many Wrong Attempts"
+            pinSubText.text = "Wait for the timer to reach 00:00 before trying again."
+            pinCountdownText.visibility = View.VISIBLE
+            pinCountdownText.text = PinSecurity.formatRemaining(remMs)
+            pinAttemptsText.text = if (stage >= PinSecurity.MAX_LOCK_STAGE) {
+                "Next 3 wrong tries will lock again for 60 minutes (final limit)."
+            } else {
+                "After this wait you get 3 tries. Next lockout: ${(activeMin + 10L).coerceAtMost(60L)} min."
+            }
+            pinAttemptsText.setTextColor(Palette.ERROR)
+            pinInput.setText("")
+            pinInput.isEnabled = false
+            pinKeypadToggle.isEnabled = false
+            pinShowCheck.isEnabled = false
+            pinSubmitBtn.isEnabled = false
+            pinSubmitBtn.alpha = 0.45f
+            pinSubmitBtn.text = "LOCKED (${PinSecurity.formatRemaining(remMs)})"
+        } else if (!hasPin) {
+            val confirming = pinSetupFirst != null
+            pinStatusBadge.text = "FIRST-TIME SECURITY SETUP"
+            pinStatusBadge.setTextColor(Palette.GOLD_DARK)
+            pinStatusBadge.background = StudioUi.rounded(Palette.GOLD_TINT, 20, Palette.GOLD, 1, this)
+            pinTitleText.text = if (confirming) "Confirm Your Studio PIN" else "Create Your Studio PIN"
+            pinSubText.text = if (confirming) "Enter the same PIN/password one more time." else "Protect My Live with at least 4 digits or letters."
+            pinCountdownText.visibility = View.GONE
+            pinAttemptsText.text = "After setup: 3 wrong tries lock for 30 → 40 → 50 → 60 min."
+            pinAttemptsText.setTextColor(Palette.MUTED)
+            pinInput.isEnabled = !pinChecking
+            pinKeypadToggle.isEnabled = !pinChecking
+            pinShowCheck.isEnabled = !pinChecking
+            pinSubmitBtn.isEnabled = !pinChecking
+            pinSubmitBtn.alpha = if (pinChecking) 0.65f else 1f
+            pinSubmitBtn.text = if (pinChecking) "SAVING…" else if (confirming) "SAVE & UNLOCK STUDIO" else "CONTINUE"
+        } else {
+            val stageHint = if (stage > 0) " • Next lockout: $nextMin min${if (stage >= PinSecurity.MAX_LOCK_STAGE - 1) " (max)" else ""}" else " • Next lockout: 30 min"
+            pinStatusBadge.text = if (left == 1) "FINAL TRY" else "PROTECTED"
+            val bFg = if (left == 1) Palette.ERROR else if (left == 2) Palette.WARN else Palette.LIVE
+            val bBg = if (left == 1) Palette.ERROR_BG else if (left == 2) Palette.WARN_BG else Palette.LIVE_BG
+            pinStatusBadge.setTextColor(bFg)
+            pinStatusBadge.background = StudioUi.rounded(bBg, 20, bFg, 1, this)
+            pinTitleText.text = "Enter Your Studio PIN"
+            pinSubText.text = "Only the owner can open My Live."
+            pinCountdownText.visibility = View.GONE
+            pinAttemptsText.text = "Attempts left: $left / ${PinSecurity.MAX_ATTEMPTS_PER_CYCLE}$stageHint"
+            pinAttemptsText.setTextColor(bFg)
+            pinInput.isEnabled = !pinChecking
+            pinKeypadToggle.isEnabled = !pinChecking
+            pinShowCheck.isEnabled = !pinChecking
+            pinSubmitBtn.isEnabled = !pinChecking
+            pinSubmitBtn.alpha = if (pinChecking) 0.65f else 1f
+            pinSubmitBtn.text = if (pinChecking) "CHECKING…" else "UNLOCK STUDIO"
+        }
+
+        if (feedback != null) {
+            pinFeedbackText.text = feedback
+            pinFeedbackText.setTextColor(feedbackColor)
+            pinFeedbackText.visibility = View.VISIBLE
+        } else if (!lockedOut && pinFeedbackText.text.isNullOrEmpty()) {
+            pinFeedbackText.visibility = View.GONE
+        }
+    }
+
+    private fun startPinLockTickerIfNeeded() {
+        stopPinLockTicker()
+        if (!pinGateActive || !PinSecurity.hasPin(prefs)) return
+        if (PinSecurity.remainingLockoutMs(this, prefs) <= 0L) return
+        var tick = 0
+        val r = object : Runnable {
+            override fun run() {
+                if (!pinGateActive || isDestroyed || isFinishing) return
+                tick++
+                val rem = PinSecurity.remainingLockoutMs(this@MainActivity, prefs, persistSnapshot = (tick % 10 == 0))
+                if (rem <= 0L) {
+                    pinFeedbackText.text = "Wait finished — you have 3 tries now."
+                    pinFeedbackText.setTextColor(Palette.LIVE)
+                    pinFeedbackText.visibility = View.VISIBLE
+                    refreshPinGateUi(feedback = "Wait finished — you have 3 tries now.", feedbackColor = Palette.LIVE)
+                    stopPinLockTicker()
+                } else {
+                    refreshPinGateUi()
+                    main.postDelayed(this, 1000L)
+                }
+            }
+        }
+        pinLockTickRunnable = r
+        main.postDelayed(r, 1000L)
+    }
+
+    private fun stopPinLockTicker() {
+        pinLockTickRunnable?.let { main.removeCallbacks(it) }
+        pinLockTickRunnable = null
+    }
+
+    private fun submitPinGate() {
+        if (!pinGateActive || pinChecking) return
+        val entered = pinInput.text.toString().trim()
+
+        if (!PinSecurity.hasPin(prefs)) {
+            val first = pinSetupFirst
+            if (first == null) {
+                if (entered.length < 4) {
+                    refreshPinGateUi("Please enter at least 4 digits or characters.")
+                    return
+                }
+                pinSetupFirst = entered
+                pinInput.setText("")
+                refreshPinGateUi("Now re-enter the exact same PIN to confirm.", Palette.INFO)
+                return
+            }
+            if (entered != first) {
+                pinSetupFirst = null
+                pinInput.setText("")
+                refreshPinGateUi("PINs did not match. Start again.")
+                return
+            }
+            pinChecking = true
+            refreshPinGateUi("Saving securely…", Palette.INFO)
+            Thread {
+                PinSecurity.setNewPin(prefs, entered)
+                main.post {
+                    if (isDestroyed || isFinishing) return@post
+                    pinChecking = false
+                    pinGateActive = false
+                    stopPinLockTicker()
+                    pinSetupFirst = null
+                    unlocked = true
+                    toast("Studio PIN saved securely ✓")
+                    buildStudio()
+                }
+            }.start()
+            return
+        }
+
+        val rem = PinSecurity.remainingLockoutMs(this, prefs)
+        if (rem > 0L) {
+            refreshPinGateUi("Locked. Wait ${PinSecurity.formatRemaining(rem)} before trying again.")
+            startPinLockTickerIfNeeded()
+            return
+        }
+        if (entered.isEmpty()) {
+            refreshPinGateUi("Please enter your PIN first.")
+            return
+        }
+
+        pinChecking = true
+        refreshPinGateUi("Checking…", Palette.MUTED)
+        Thread {
+            val res = PinSecurity.verifyPin(this, prefs, entered)
+            main.post {
+                if (isDestroyed || isFinishing) return@post
+                pinChecking = false
+                pinInput.setText("")
+                when (res) {
+                    is PinCheckResult.Success -> {
+                        pinGateActive = false
+                        stopPinLockTicker()
+                        unlocked = true
+                        buildStudio()
+                    }
+                    is PinCheckResult.Wrong -> {
+                        val msg = "Wrong PIN — ${res.attemptsLeft} ${if (res.attemptsLeft == 1) "try" else "tries"} left. Next lockout: ${res.nextLockMinutes} min."
+                        refreshPinGateUi(msg, Palette.ERROR)
+                    }
+                    is PinCheckResult.LockedOut -> {
+                        val capNote = if (res.stage >= PinSecurity.MAX_LOCK_STAGE) " (final max limit)" else ""
+                        val msg = "3 wrong tries reached! Locked for ${res.lockMinutes} minutes$capNote."
+                        refreshPinGateUi(msg, Palette.ERROR)
+                        startPinLockTickerIfNeeded()
+                    }
+                }
+            }
+        }.start()
     }
 
     // ─── Build Bright, Easy-to-Use Studio ───
@@ -1158,9 +1524,17 @@ class MainActivity : Activity() {
         col.addView(StudioUi.sectionTitle(this, "Security & Diagnostics"))
         val secCard = StudioUi.card(this)
         secCard.addView(StudioUi.row(this).apply {
-            addView(StudioUi.button(this@MainActivity, if (prefs.pinEnabled) "Change PIN" else "Enable PIN", heightDp = 36) { changePinDialog() }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(4) } })
-            if (prefs.pinEnabled) addView(StudioUi.button(this@MainActivity, "Turn Off PIN", heightDp = 36) { prefs.pinEnabled = false; toast("PIN turned off") }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) })
+            changePinBtn = StudioUi.button(this@MainActivity, if (PinSecurity.hasPin(prefs)) "Change PIN" else "Set Studio PIN", heightDp = 36) { changePinDialog() }.apply {
+                layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(4) }
+            }
+            turnOffPinBtn = StudioUi.button(this@MainActivity, "Turn Off PIN", heightDp = 36) { turnOffPinDialog() }.apply {
+                visibility = if (PinSecurity.hasPin(prefs)) View.VISIBLE else View.GONE
+                layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+            }
+            addView(changePinBtn)
+            addView(turnOffPinBtn)
         })
+        secCard.addView(StudioUi.label(this, "PIN lockout: 3 wrong tries → 30m → 40m → 50m → 60m max.", 10f, Palette.MUTED).apply { setPadding(0, dp(2), 0, dp(4)) })
         logTextView = StudioUi.label(this, AppLog.dump(), 10f, Palette.MUTED).apply { typeface = Typeface.MONOSPACE; maxLines = 8 }
         secCard.addView(ScrollView(this).apply { addView(logTextView); layoutParams = LinearLayout.LayoutParams(-1, dp(100)) })
         secCard.addView(StudioUi.row(this).apply {
@@ -2109,8 +2483,80 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun changePinDialog() = askText("New PIN (4+ digits)", 1) { pin ->
-        if (pin.length < 4) toast("Use at least 4 digits") else { prefs.putStr("pin", hashPin(pin)); prefs.pinEnabled = true; toast("PIN updated") }
+    private fun refreshPinSecurityButtons() {
+        val has = PinSecurity.hasPin(prefs)
+        changePinBtn?.text = if (has) "Change PIN" else "Set Studio PIN"
+        turnOffPinBtn?.visibility = if (has) View.VISIBLE else View.GONE
+    }
+
+    private fun verifyCurrentPinThen(title: String, onVerified: () -> Unit) {
+        val rem = PinSecurity.remainingLockoutMs(this, prefs)
+        if (rem > 0L) {
+            toast("Locked! Try again in ${PinSecurity.formatRemaining(rem)}")
+            return
+        }
+        askText(title, 2) { entered ->
+            if (entered.isEmpty()) return@askText
+            Thread {
+                val res = PinSecurity.verifyPin(this, prefs, entered)
+                main.post {
+                    if (isDestroyed || isFinishing) return@post
+                    when (res) {
+                        is PinCheckResult.Success -> onVerified()
+                        is PinCheckResult.Wrong ->
+                            toast("Wrong PIN — ${res.attemptsLeft} ${if (res.attemptsLeft == 1) "try" else "tries"} left.")
+                        is PinCheckResult.LockedOut -> {
+                            toast("3 wrong tries! Locked for ${res.lockMinutes} min.")
+                            if (phase == "idle") {
+                                main.removeCallbacks(ticker)
+                                jblServer?.stop(); jblServer = null
+                                if (streamReady) { runCatching { stream.release() }; streamReady = false }
+                                unlocked = false
+                                startGate()
+                            }
+                        }
+                    }
+                }
+            }.start()
+        }
+    }
+
+    private fun promptSaveNewPin() {
+        askText("New PIN / Password (4+ chars)", 2) { first ->
+            if (first.length < 4) { toast("Use at least 4 digits or characters"); return@askText }
+            askText("Confirm new PIN / Password", 2) { second ->
+                if (first != second) { toast("PINs did not match"); return@askText }
+                Thread {
+                    PinSecurity.setNewPin(prefs, first)
+                    main.post {
+                        if (isDestroyed || isFinishing) return@post
+                        refreshPinSecurityButtons()
+                        toast("Studio PIN updated securely ✓")
+                    }
+                }.start()
+            }
+        }
+    }
+
+    private fun changePinDialog() {
+        if (PinSecurity.hasPin(prefs)) verifyCurrentPinThen("Enter current PIN to change") { promptSaveNewPin() }
+        else promptSaveNewPin()
+    }
+
+    private fun turnOffPinDialog() {
+        if (!PinSecurity.hasPin(prefs)) return
+        AlertDialog.Builder(this)
+            .setTitle("Turn Off Studio PIN?")
+            .setMessage("Anyone using this tablet will be able to open My Live without a PIN. Enter your current PIN to confirm.")
+            .setPositiveButton("VERIFY & TURN OFF") { _, _ ->
+                verifyCurrentPinThen("Enter current PIN to disable") {
+                    PinSecurity.disablePin(prefs)
+                    refreshPinSecurityButtons()
+                    toast("PIN turned off")
+                }
+            }
+            .setNegativeButton("Keep PIN", null)
+            .show()
     }
 
     private fun askText(title: String, kind: Int, initial: String = "", cancelable: Boolean = true, onDone: (String) -> Unit) {
@@ -2170,6 +2616,7 @@ class MainActivity : Activity() {
     private fun dp(v: Int) = StudioUi.dp(this, v)
 
     override fun onDestroy() {
+        stopPinLockTicker()
         main.removeCallbacksAndMessages(null)
         AppLog.onUpdate = null
         if (::previewSurface.isInitialized) runCatching { previewSurface.holder.removeCallback(previewHolderCallback) }

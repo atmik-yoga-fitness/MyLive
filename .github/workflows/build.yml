@@ -22,11 +22,11 @@ jobs:
           gradle --no-daemon assembleDebug
           cp app/build/outputs/apk/debug/app-debug.apk MyLive.apk
           VER=$((GITHUB_RUN_NUMBER+1))
-          NOTES="My Live 3.1.$GITHUB_RUN_NUMBER — Upgraded circular floating AI assistant named 'Live' with glowing pulsing orb, automatic real-time studio analysis & auto-ticking checkmarks (zero manual checkboxes), natural humanistic voice guidance (TextToSpeech + voice picker + speech input), and non-blocking Side-by-Side Walkthrough mode so you can tap the real app while Live speaks each step!"
+          NOTES="My Live 3.2.$GITHUB_RUN_NUMBER — Added hardened Studio PIN security with PBKDF2-HMAC-SHA256 hashing, screenshot-blocked PIN screen, tamper-resistant escalating lockout (3 wrong attempts -> 30 min -> 40 min -> 50 min -> 60 min max), reboot/clock-change protection, and current-PIN verification for Change/Turn Off PIN."
           if gh release view "v$VER" >/dev/null 2>&1; then
             gh release upload "v$VER" MyLive.apk --clobber
           else
-            gh release create "v$VER" MyLive.apk --title "My Live $VER (v3.1.$GITHUB_RUN_NUMBER)" --notes "$NOTES"
+            gh release create "v$VER" MyLive.apk --title "My Live $VER (v3.2.$GITHUB_RUN_NUMBER)" --notes "$NOTES"
           fi
         env:
           KEYSTORE: ${{ secrets.KEYSTORE }}
