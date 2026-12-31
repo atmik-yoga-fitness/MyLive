@@ -12,7 +12,7 @@ android {
     minSdk = 26
     targetSdk = 35
     versionCode = ghRun + 1
-    versionName = "3.3.$ghRun"
+    versionName = "3.4.$ghRun"
     buildConfigField("String", "REPO", "\"$ghRepo\"")
   }
 
@@ -50,4 +50,5 @@ dependencies {
   implementation("androidx.media3:media3-exoplayer-rtsp:1.11.1")
   implementation("com.google.mlkit:face-detection:16.1.7")
   implementation("com.google.ai.edge.litert:litert:1.4.1")
+  implementation("com.google.zxing:core:3.5.3")
 }

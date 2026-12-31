@@ -138,6 +138,44 @@ enum class QualityPreset(val id: String, val label: String, val width: Int, val 
 
 data class PlaylistTrack(val uri: String, val title: String)
 
+data class YouTubeTrack(
+    val id: String,          // 11-char video ID or playlist ID
+    val title: String,
+    val url: String,
+    val isPlaylist: Boolean = false
+) {
+    companion object {
+        fun parseUrl(raw: String, customTitle: String = ""): YouTubeTrack? {
+            val url = raw.trim()
+            if (url.isEmpty()) return null
+            val listId = Regex("[?&]list=([a-zA-Z0-9_-]{10,})").find(url)?.groupValues?.get(1)
+            val vidId = Regex("(?:youtu\\.be/|youtube\\.com/(?:watch\\?(?:.*&)?v=|shorts/|embed/|live/)|music\\.youtube\\.com/watch\\?(?:.*&)?v=)([a-zA-Z0-9_-]{11})")
+                .find(url)?.groupValues?.get(1)
+            return when {
+                vidId != null -> YouTubeTrack(
+                    id = vidId,
+                    title = customTitle.trim().ifEmpty { "YouTube Track ($vidId)" },
+                    url = url,
+                    isPlaylist = false
+                )
+                listId != null -> YouTubeTrack(
+                    id = listId,
+                    title = customTitle.trim().ifEmpty { "YouTube Playlist" },
+                    url = url,
+                    isPlaylist = true
+                )
+                Regex("^[a-zA-Z0-9_-]{11}$").matches(url) -> YouTubeTrack(
+                    id = url,
+                    title = customTitle.trim().ifEmpty { "YouTube Track ($url)" },
+                    url = "https://www.youtube.com/watch?v=$url",
+                    isPlaylist = false
+                )
+                else -> null
+            }
+        }
+    }
+}
+
 data class LiveEndReport(
     val durationSec: Long,
     val platformResults: List<Pair<Platform, String>>,
@@ -346,5 +384,35 @@ class Prefs(context: Context) {
         tracks.forEach { t -> arr.put(JSONObject().put("uri", t.uri).put("title", t.title)) }
         putStr("playlist", arr.toString())
         putStr("music", tracks.firstOrNull()?.uri.orEmpty())
+    }
+
+    var musicSourceMode: String
+        get() = str("musicSrcMode", "files").let { if (it == "youtube") "youtube" else "files" }
+        set(v) = putStr("musicSrcMode", if (v == "youtube") "youtube" else "files")
+
+    fun getYouTubeTracks(): List<YouTubeTrack> {
+        val raw = str("ytTracks")
+        if (raw.isEmpty()) return emptyList()
+        val list = mutableListOf<YouTubeTrack>()
+        runCatching {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val id = o.optString("id")
+                val url = o.optString("url")
+                if (id.isNotEmpty() && url.isNotEmpty()) {
+                    list.add(YouTubeTrack(id, o.optString("title", "YouTube ${i + 1}"), url, o.optBoolean("pl", false)))
+                }
+            }
+        }
+        return list
+    }
+
+    fun setYouTubeTracks(tracks: List<YouTubeTrack>) {
+        val arr = JSONArray()
+        tracks.forEach { t ->
+            arr.put(JSONObject().put("id", t.id).put("title", t.title).put("url", t.url).put("pl", t.isPlaylist))
+        }
+        putStr("ytTracks", arr.toString())
     }
 }

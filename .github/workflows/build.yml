@@ -25,18 +25,19 @@ jobs:
           echo "Model size=$ACTUAL_SIZE blob=$ACTUAL_BLOB"
           test "$ACTUAL_SIZE" -eq 5233552
           test "$ACTUAL_BLOB" = "057b98506a7fe9fb8ac8e64464bcacd6439084eb"
-      - name: Build signed APK and publish release
+      - name: Build signed APKs and publish release
         run: |
           set -e
           echo "$KEYSTORE" | base64 -d > key.p12
-          gradle --no-daemon assembleDebug
+          gradle --no-daemon :app:assembleDebug :jbl:assembleDebug
           cp app/build/outputs/apk/debug/app-debug.apk MyLive.apk
+          cp jbl/build/outputs/apk/debug/jbl-debug.apk MyLive-JBL.apk
           VER=$((GITHUB_RUN_NUMBER+1))
-          NOTES="My Live 3.3.$GITHUB_RUN_NUMBER — Added two-factor PIN + on-device Face Lock (up to 3 encrypted faces, e.g. Me + Mom) with MobileFaceNet 192-d face recognition (LiteRT), ML Kit active anti-spoof liveness (blink + randomized left/right/smile challenge + motion/exposure checks + 3-frame match), Android Keystore AES-256-GCM encrypted embeddings (zero photos stored), and shared 3-strike escalating lockout (30m -> 40m -> 50m -> 60m max)."
+          NOTES="My Live 3.4.$GITHUB_RUN_NUMBER — Added live JBL QR code + auto-discovery UDP beacon, dedicated downloadable MyLive-JBL.apk companion app for the upstairs JBL Android phone (auto-connects, foreground background playback, YouTube IFrame + Saved Songs sync), flexible dual music library (Saved MP3/M4A files + official YouTube Links/Playlists), and smarter Live AI with 9 auto-checks, 1-tap Auto-Fix, voice speed picker, and live broadcast health monitoring."
           if gh release view "v$VER" >/dev/null 2>&1; then
-            gh release upload "v$VER" MyLive.apk --clobber
+            gh release upload "v$VER" MyLive.apk MyLive-JBL.apk --clobber
           else
-            gh release create "v$VER" MyLive.apk --title "My Live $VER (v3.3.$GITHUB_RUN_NUMBER)" --notes "$NOTES"
+            gh release create "v$VER" MyLive.apk MyLive-JBL.apk --title "My Live $VER (v3.4.$GITHUB_RUN_NUMBER)" --notes "$NOTES"
           fi
         env:
           KEYSTORE: ${{ secrets.KEYSTORE }}

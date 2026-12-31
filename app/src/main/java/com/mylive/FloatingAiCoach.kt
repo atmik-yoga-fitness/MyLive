@@ -42,13 +42,18 @@ data class CoachSnapshot(
     val phoneConnected: Boolean,
     val phoneVoice: Boolean,
     val jblLinked: Boolean,
+    val jblClientType: String,
     val jblUrl: String,
     val songCount: Int,
+    val ytSongCount: Int,
+    val musicSourceMode: String,
     val musicPlaying: Boolean,
     val shapeMode: ShapeMode,
     val audioMode: AudioMode,
     val titleSet: Boolean,
-    val tabletMicOff: Boolean
+    val tabletMicOff: Boolean,
+    val duckEnabled: Boolean,
+    val liveAlert: String
 )
 
 /** One automatically verified step (zero manual checkboxes — ticks itself!). */
@@ -70,8 +75,9 @@ data class AutoStep(
 class LiveOrbView(context: Context) : View(context) {
     var ready = false
     var speaking = false
+    var alert = false
     var progress = 0f
-    var badgeText = "0/8"
+    var badgeText = "0/9"
 
     private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val ringBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
@@ -127,14 +133,26 @@ class LiveOrbView(context: Context) : View(context) {
         val pulse = (sin(phase).toFloat() + 1f) * 0.5f
 
         // Soft animated glowing halo
-        val haloR = coreR + size * (if (speaking) 0.14f * pulse + 0.04f else 0.08f * pulse + 0.02f)
-        val glowColor = if (ready) 0x5516A34A else 0x66C99A2E
+        val haloR = coreR + size * (if (speaking || alert) 0.14f * pulse + 0.04f else 0.08f * pulse + 0.02f)
+        val glowColor = when {
+            alert -> 0x77DC2626
+            ready -> 0x5516A34A
+            else -> 0x66C99A2E
+        }
         haloPaint.shader = RadialGradient(cx, cy, haloR, glowColor, 0x00000000, Shader.TileMode.CLAMP)
         c.drawCircle(cx, cy, haloR, haloPaint)
 
         // Core circular gradient orb
-        val c1 = if (ready) 0xFF22C55E.toInt() else 0xFFE8BE52.toInt()
-        val c2 = if (ready) 0xFF15803D.toInt() else 0xFFB0821A.toInt()
+        val c1 = when {
+            alert -> 0xFFEF4444.toInt()
+            ready -> 0xFF22C55E.toInt()
+            else -> 0xFFE8BE52.toInt()
+        }
+        val c2 = when {
+            alert -> 0xFFB91C1C.toInt()
+            ready -> 0xFF15803D.toInt()
+            else -> 0xFFB0821A.toInt()
+        }
         corePaint.shader = RadialGradient(cx - coreR * 0.3f, cy - coreR * 0.3f, coreR * 1.4f, c1, c2, Shader.TileMode.CLAMP)
         c.drawCircle(cx, cy, coreR, corePaint)
 
@@ -166,7 +184,7 @@ class LiveOrbView(context: Context) : View(context) {
             }
         } else {
             subPaint.textSize = size * 0.115f
-            c.drawText(if (ready) "READY ✓" else badgeText, cx, cy + size * 0.19f, subPaint)
+            c.drawText(if (alert) "ALERT !" else if (ready) "READY ✓" else badgeText, cx, cy + size * 0.19f, subPaint)
         }
     }
 }
@@ -190,7 +208,11 @@ class FloatingAiCoach(
     private val onJumpTab: (Int) -> Unit,
     private val onFixShape: (ShapeMode) -> Unit,
     private val onRefreshCamera: () -> Unit,
-    private val onStartVoiceInput: () -> Unit
+    private val onStartVoiceInput: () -> Unit,
+    private val onAutoFixAll: () -> String,
+    private val onAutoFindPhone: () -> Unit,
+    private val onShowJblQr: () -> Unit,
+    private val onOpenYtSongs: () -> Unit
 ) {
     private val main = Handler(Looper.getMainLooper())
     private fun dp(v: Int) = StudioUi.dp(context, v)
@@ -291,10 +313,20 @@ class FloatingAiCoach(
                 })
             })
 
-            // Prominent Side-by-Side Guided Mode button
-            addView(StudioUi.button(context, "▶ Guide Me Step-by-Step (Side-by-Side With Voice)", primary = true, heightDp = 42) {
-                enterSideBySide()
-            }.apply { layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8); bottomMargin = dp(6) } })
+            // Prominent Side-by-Side Guided Mode + 1-tap Auto-Fix row
+            addView(StudioUi.row(context).apply {
+                layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8); bottomMargin = dp(6) }
+                addView(StudioUi.button(context, "▶ Guide Side-by-Side", primary = true, heightDp = 42) {
+                    enterSideBySide()
+                }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1.55f).apply { rightMargin = dp(6) } })
+                addView(StudioUi.button(context, "⚡ Auto-Fix", heightDp = 42) {
+                    val summary = onAutoFixAll()
+                    addBotBubble("⚡ $summary")
+                    speak(summary)
+                    lastChecklistKey = ""
+                    updateBadge()
+                }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) })
+            })
 
             // Auto-analyzed checklist (scrolls gently if screen is short)
             addView(StudioUi.label(context, "AUTO-ANALYZED STUDIO CHECK (Ticks automatically ✓)", 10f, Palette.GOLD_DARK, bold = true).apply {
@@ -309,15 +341,16 @@ class FloatingAiCoach(
             addView(StudioUi.row(context).apply {
                 setPadding(0, dp(6), 0, dp(4))
                 listOf(
-                    "JBL Phone" to "how to connect jbl android phone",
+                    "Diagnose" to "check everything diagnose",
+                    "JBL App" to "jbl qr companion app",
+                    "YouTube" to "youtube songs music",
                     "AirPods" to "teacher airpods voice setup",
-                    "IG Wide" to "instagram wide 16:9 or shorts",
-                    "What NOT to do" to "what not to do mistakes"
+                    "IG Wide" to "instagram wide 16:9 or shorts"
                 ).forEach { (label, query) ->
                     addView(StudioUi.button(context, label, heightDp = 30) {
                         addUserBubble(label); answer(query)
                     }.apply {
-                        textSize = 10f; setPadding(dp(4), dp(2), dp(4), dp(2))
+                        textSize = 9.5f; setPadding(dp(2), dp(2), dp(2), dp(2))
                         layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(3) }
                     })
                 }
@@ -416,9 +449,10 @@ class FloatingAiCoach(
         val anyDest = s.ytOn || s.fbOn || s.igOn
         val accOk = anyDest && (!s.ytOn || s.ytReady) && (!s.fbOn || s.fbReady) && (!s.igOn || s.igReady)
         val needJblPhone = s.audioMode == AudioMode.JBL_PHONE
-        val songsOk = !needJblPhone || s.songCount > 0 || s.jblLinked
+        val songsOk = !needJblPhone || s.songCount > 0 || s.ytSongCount > 0 || s.jblLinked
         val jblOk = !needJblPhone || s.jblLinked
         val shapeOk = !(s.igOn && s.shapeMode == ShapeMode.WIDE_16_9)
+        val audioSafetyOk = !needJblPhone || (s.tabletMicOff && s.duckEnabled)
 
         return listOf(
             AutoStep(
@@ -463,23 +497,33 @@ class FloatingAiCoach(
             ),
             AutoStep(
                 id = "songs",
-                title = "Background songs ready",
+                title = "Music ready (Saved or YouTube)",
                 ok = songsOk,
                 tab = 2,
-                doText = "In Sound tab tap '+ Add Songs' (or upload songs from the JBL Android phone).",
+                doText = "In Sound tab add Saved MP3/M4A files (best for online viewers) OR paste YouTube song/playlist links.",
                 dontText = "Don't forget to press Play before your class starts.",
-                voicePrompt = "Add your yoga background songs in the Sound tab, or send them straight from your JBL Android phone.",
-                doneSpeak = "Nice! Your background songs are loaded."
+                voicePrompt = "Add your yoga songs in the Sound tab. You can use saved M P 3 files or paste YouTube links.",
+                doneSpeak = "Nice! Your music library is ready."
             ),
             AutoStep(
                 id = "jbl",
                 title = "Upstairs JBL Android phone linked",
                 ok = jblOk,
                 tab = 2,
-                doText = "On the upstairs Android phone paired to JBL, open Chrome and visit ${s.jblUrl}, then tap 'Enable JBL Speaker'.",
-                dontText = "Don't close Chrome on that Android phone during class.",
-                voicePrompt = "Now open Chrome on the upstairs Android phone that is connected to your J B L speaker. Open the link shown in the Sound tab and tap Enable J B L Speaker.",
-                doneSpeak = "Brilliant! Your J B L Android phone is linked and synced!"
+                doText = "Open the MyLive JBL app on the upstairs Android phone (auto-connects!) or scan the QR in Sound tab.",
+                dontText = "Don't forget to pair the upstairs phone to JBL PartyBox via Bluetooth.",
+                voicePrompt = "Now connect the upstairs J B L Android phone. Just open the My Live J B L app and it auto-connects, or scan the Q R code in the Sound tab.",
+                doneSpeak = if (s.jblClientType == "app") "Brilliant! Your My Live J B L app is linked automatically!" else "Brilliant! Your J B L phone is linked via web bridge!"
+            ),
+            AutoStep(
+                id = "audio_safety",
+                title = "Clean audio balance (Mic 0% + Ducking)",
+                ok = audioSafetyOk,
+                tab = 2,
+                doText = "Keep Tablet Mic at 0% downstairs and Auto-Duck ON (or tap Auto-Fix above!).",
+                dontText = "Don't leave the tablet mic raised downstairs or noise enters the live.",
+                voicePrompt = "Tap Auto-Fix to set the tablet mic to zero percent and turn on automatic music ducking.",
+                doneSpeak = "Clean audio balance is locked in!"
             ),
             AutoStep(
                 id = "shape",
@@ -515,9 +559,10 @@ class FloatingAiCoach(
         val allDone = done == total
         val ratio = done.toFloat() / total.toFloat()
 
-        orb.ready = allDone; orb.progress = ratio; orb.badgeText = "$done/$total"; orb.speaking = isSpeaking
-        headerOrb.ready = allDone; headerOrb.progress = ratio; headerOrb.badgeText = "$done/$total"; headerOrb.speaking = isSpeaking
-        dockOrb.ready = allDone; dockOrb.progress = ratio; dockOrb.badgeText = "$done/$total"; dockOrb.speaking = isSpeaking
+        val hasAlert = s.liveAlert.isNotEmpty()
+        orb.ready = allDone && !hasAlert; orb.alert = hasAlert; orb.progress = ratio; orb.badgeText = "$done/$total"; orb.speaking = isSpeaking
+        headerOrb.ready = allDone && !hasAlert; headerOrb.alert = hasAlert; headerOrb.progress = ratio; headerOrb.badgeText = "$done/$total"; headerOrb.speaking = isSpeaking
+        dockOrb.ready = allDone && !hasAlert; dockOrb.alert = hasAlert; dockOrb.progress = ratio; dockOrb.badgeText = "$done/$total"; dockOrb.speaking = isSpeaking
 
         // Detect newly completed steps and celebrate automatically!
         val firstRun = lastAnalyzedStates.isEmpty()
@@ -530,13 +575,17 @@ class FloatingAiCoach(
 
         val next = steps.firstOrNull { !it.ok }
         if (panel.visibility == View.VISIBLE || inSideBySide) {
-            val renderKey = steps.joinToString(",") { "${it.id}:${it.ok}" } + "|${s.jblUrl}"
+            val renderKey = steps.joinToString(",") { "${it.id}:${it.ok}" } + "|${s.jblUrl}|${s.jblClientType}|${s.liveAlert}"
             if (renderKey != lastChecklistKey) {
                 lastChecklistKey = renderKey
                 renderChecklist(steps)
             }
             renderDock(done, total, next)
-            statusLine.text = if (allDone) "All $total/$total checks passed ✓ Ready!" else "$done of $total done automatically"
+            statusLine.text = when {
+                s.liveAlert.isNotEmpty() -> "⚠ ${s.liveAlert}"
+                allDone -> "All $total/$total checks passed ✓ Ready!"
+                else -> "$done of $total done automatically"
+            }
 
             val celebrated = newlyDone
             if (celebrated != null) {
@@ -685,18 +734,46 @@ class FloatingAiCoach(
         val q = raw.lowercase()
         val s = getSnapshot()
         val reply = when {
+            hasAny(q, "fix", "auto fix", "autofix", "repair", "theek") -> {
+                val msg = onAutoFixAll()
+                lastChecklistKey = ""
+                updateBadge()
+                "⚡ $msg"
+            }
+            hasAny(q, "diagnose", "check", "report", "status", "health", "sab") -> {
+                val steps = analyze(s)
+                val okCount = steps.count { it.ok }
+                val missing = steps.filter { !it.ok }.joinToString("\n") { "• ${it.title}: ${it.doText}" }
+                if (s.liveAlert.isNotEmpty()) {
+                    "Live alert right now: ${s.liveAlert}. Fix this first!"
+                } else if (missing.isEmpty()) {
+                    "Full check passed ($okCount/${steps.size})! iPhone ✓, AirPods voice ✓, JBL ${if (s.jblClientType == "app") "App" else "Web"} ✓, shape ${s.shapeMode.shortLabel} ✓, accounts ✓. You are 100% ready to Go Live!"
+                } else {
+                    "Studio check: $okCount/${steps.size} ready.\nStill pending:\n$missing"
+                }
+            }
+            hasAny(q, "youtube", "yt song", "playlist", "gaana", "copyright", "library") -> {
+                main.post { addQuickAction("Open YouTube Songs") { onOpenYtSongs() } }
+                "In Sound tab you have TWO flexible options:\n1) Saved Songs (MP3/M4A — including free YouTube Audio Library downloads): best for live streaming because JBL and online viewers hear clean synced music with auto-ducking and zero copyright mute.\n2) YouTube Songs: paste any YouTube video or playlist link on this tablet and it plays on the upstairs JBL phone using the official YouTube player!"
+            }
+            hasAny(q, "qr", "app", "download", "jbl", "speaker", "music", "android", "bluetooth", "partybox") -> {
+                main.post { addQuickAction("Show JBL QR / App") { onShowJblQr() } }
+                "Best setup for upstairs JBL PartyBox: install the downloadable 'MyLive JBL' companion app on that Android phone (tap Get JBL App QR in Sound tab). It auto-connects on Wi-Fi forever and keeps playing even when the phone screen locks! Or scan the QR right inside Sound tab with Chrome."
+            }
             hasAny(q, "not to do", "mistake", "avoid", "wrong", "dont", "don't", "galti") ->
-                "Here is what NOT to do:\n1. Do NOT connect AirPods to this tablet — connect them to the upstairs iPhone.\n2. Do NOT raise Tablet Mic downstairs — keep it at 0%.\n3. Do NOT send plain Wide 16:9 to Instagram — use Wide in Tall or Shorts 9:16.\n4. Do NOT lock the upstairs iPhone screen or close Chrome on the JBL Android phone."
-            hasAny(q, "jbl", "speaker", "song", "music", "gaana", "android", "bluetooth", "partybox") ->
-                "For your upstairs JBL speaker: keep it paired to the Android phone upstairs, open Chrome to ${s.jblUrl}, and tap Enable JBL Speaker Output. You can also upload songs right there! ${if (s.jblLinked) "Right now it is connected and ready." else "Right now it is waiting for that Android phone to open the link."}"
+                "Here is what NOT to do:\n1. Do NOT connect AirPods to this tablet — connect them to the upstairs iPhone.\n2. Do NOT raise Tablet Mic downstairs — keep it at 0%.\n3. Do NOT send plain Wide 16:9 to Instagram — use Wide in Tall or Shorts 9:16.\n4. Do NOT play copyrighted YouTube hits into live streams if you want to avoid muting — use Saved Songs / YouTube Audio Library for direct stream audio!"
+            hasAny(q, "face", "pin", "lock", "password", "mom", "security", "30", "60") ->
+                "My Live is protected by two-factor security: first your Studio PIN, then live Face Lock (you + your mother, up to 3 encrypted faces) with blink + head-turn/smile liveness check. 3 wrong tries lock the app for 30, then 40, then 50, then 60 minutes max. Manage faces inside More → Face Lock."
             hasAny(q, "airpod", "voice", "mic", "awaz", "teacher", "admin", "quiet", "hear", "sound") ->
                 "Keep Tablet Mic at 0% because you are downstairs. Connect the AirPods to the upstairs iPhone before starting R T S P Camera. In the Sound tab, adjust Teacher's Voice loudness around 160 to 200 percent. ${if (s.phoneVoice) "Great news — voice is arriving right now." else "Ask the teacher to speak once connected to test."}"
             hasAny(q, "instagram", "ig", "wide", "horizontal", "vertical", "tall", "short", "shorts", "reel", "reels", "crop") -> {
                 main.post { addQuickAction("Use Wide in Tall") { onFixShape(ShapeMode.WIDE_IN_TALL) }; addQuickAction("Use Shorts 9:16") { onFixShape(ShapeMode.TALL_9_16) } }
                 "Use Wide in Tall to show the full wide 16 by 9 yoga class inside a vertical 9 by 16 screen — perfect for Instagram together with YouTube and Facebook! Or choose Shorts 9 by 16 for full vertical YouTube Shorts, Facebook Reels, and Instagram Reels."
             }
-            hasAny(q, "iphone", "camera", "cam", "qr", "connect", "upstairs", "wifi") ->
-                "Upstairs, plug the iPhone into a charger, connect the AirPods to it, open R T S P Camera at 1080p, keep it unlocked on the same Wi-Fi, and tap Start. Then tap Scan Q R or Auto-Find in the Devices tab. ${if (s.phoneConnected) "Your iPhone is connected right now." else "It is not connected yet."}"
+            hasAny(q, "iphone", "camera", "cam", "connect", "upstairs", "wifi") -> {
+                main.post { addQuickAction("Auto-Find iPhone") { onAutoFindPhone() } }
+                "Upstairs, plug the iPhone into a charger, connect the AirPods to it, open R T S P Camera at 1080p, keep it unlocked on the same Wi-Fi, and tap Start. Then tap Scan Q R or Auto-Find in Devices. ${if (s.phoneConnected) "Your iPhone is connected right now." else "It is not connected yet."}"
+            }
             hasAny(q, "black", "blank", "freeze", "minimize", "background") -> {
                 main.post { addQuickAction("Refresh Camera") { onRefreshCamera() } }
                 "Minimizing My Live is safe — your live stays running and the camera returns when you reopen it. If it ever looks black, tap the refresh button below the video."
@@ -709,8 +786,8 @@ class FloatingAiCoach(
                 "When class finishes, tap the red End Live button and pick Play Ending and Stop. Your Namaste screen plays automatically, and YouTube, Facebook, and Instagram all stop cleanly."
             else -> {
                 val next = analyze(s).firstOrNull { !it.ok }
-                if (next == null) "Everything in your studio is ticked and ready! Just tap Go Live whenever the teacher is ready."
-                else "Right now your next step is: ${next.voicePrompt} You can also ask me about J B L music, AirPods voice, Instagram wide or Shorts, or what not to do."
+                if (next == null) "Everything in your studio is ticked and ready! Tap Go Live whenever the teacher is ready, or say Diagnose for a full summary."
+                else "Right now your next step is: ${next.voicePrompt} You can also ask me to Auto-Fix, show the J B L Q R code, explain YouTube Songs, or Diagnose everything."
             }
         }
         addBotBubble(reply)
@@ -732,7 +809,7 @@ class FloatingAiCoach(
                         .build()
                     tts?.setAudioAttributes(attrs)
                     selectBestVoice(prefs.str("liveAiVoiceName"))
-                    tts?.setSpeechRate(0.94f)
+                    tts?.setSpeechRate(prefs.flt("liveAiSpeed", 0.94f).coerceIn(0.75f, 1.25f))
                     tts?.setPitch(1.02f)
                     tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                         override fun onStart(id: String?) {
@@ -792,6 +869,14 @@ class FloatingAiCoach(
             prefs.putStr("liveAiVoiceName", v.name)
             runCatching { engine?.voice = v }
             speak("Hi! I am Live, your personal studio assistant. I will guide you step by step.")
+        }.setNeutralButton("Voice Speed") { _, _ ->
+            val speeds = arrayOf("Slow & Calm (0.85x)", "Natural (0.94x)", "Brisk (1.05x)")
+            val vals = floatArrayOf(0.85f, 0.94f, 1.05f)
+            AlertDialog.Builder(context).setTitle("Speaking Speed").setItems(speeds) { _, si ->
+                prefs.putFlt("liveAiSpeed", vals[si])
+                runCatching { engine?.setSpeechRate(vals[si]) }
+                speak("Okay! I will speak at this pace from now on.")
+            }.show()
         }.setNegativeButton("Close", null).show()
     }
 

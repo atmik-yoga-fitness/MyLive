@@ -56,6 +56,18 @@ object AudioState {
     @Volatile var jblBridgeMuteTablet = false
     @Volatile var jblBridgeActive = false
     @Volatile var jblBridgeLastClientMs = 0L
+    @Volatile var jblClientType = "web" // "app" (MyLive JBL companion) or "web"
+
+    // Dual flexible music deck: "files" (saved MP3/M4A) or "youtube" (official YouTube player on JBL phone)
+    @Volatile var musicSourceMode = "files"
+    @Volatile var ytPlaying = false
+    @Volatile var ytIndex = 0
+    @Volatile var ytCount = 0
+    @Volatile var ytId = ""
+    @Volatile var ytTitle = "No YouTube song"
+    @Volatile var ytUrl = ""
+    @Volatile var ytIsPlaylist = false
+    @Volatile var ytRev = 1L
 
     // Live VU levels (0f..1f)
     @Volatile var phoneLevel = 0f

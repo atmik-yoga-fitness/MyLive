@@ -1,0 +1,12 @@
+<resources>
+  <style name="JblTheme" parent="android:Theme.Material.Light.NoActionBar">
+    <item name="android:colorAccent">#B8860B</item>
+    <item name="android:colorPrimary">#B8860B</item>
+    <item name="android:windowBackground">#F8F5EE</item>
+    <item name="android:statusBarColor">#FFFFFF</item>
+    <item name="android:navigationBarColor">#F8F5EE</item>
+    <item name="android:windowLightStatusBar">true</item>
+    <item name="android:textColorPrimary">#1E1B16</item>
+    <item name="android:textColorSecondary">#6B6353</item>
+  </style>
+</resources>

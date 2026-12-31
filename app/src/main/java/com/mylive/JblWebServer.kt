@@ -8,7 +8,10 @@ import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
@@ -16,15 +19,14 @@ import java.net.URLDecoder
 import java.util.concurrent.Executors
 
 /**
- * Lightweight zero-dependency LAN HTTP bridge for connecting a dedicated Android phone
- * (paired to the JBL PartyBox via Bluetooth) to My Live on the Redmi Pad 2!
+ * Dual-mode LAN HTTP bridge + UDP auto-discovery beacon connecting either:
+ * 1) The dedicated **MyLive JBL** Android companion app (`MyLive-JBL.apk`, auto-connects & runs in background!), OR
+ * 2) Chrome on any Android phone via `http://<tablet-ip>:8090` (QR code, zero install needed!).
  *
- * Open http://<tablet-ip>:8090 in Chrome on the Android music phone:
- * - Zero extra app install required on the Android music phone!
- * - Upload songs directly from the Android phone into the My Live playlist (`POST /upload`).
- * - Synced playback (`GET /state` + `GET /audio/{idx}` with HTTP 206 byte ranges):
- *   The Android phone outputs loud music to the JBL PartyBox while My Live simultaneously mixes
- *   crystal-clear 48 kHz digital stereo music into YouTube / Facebook / Instagram with Auto-Ducking!
+ * Supports BOTH flexible music sources:
+ * - **Saved Song Files** (`files` mode): synced MP3/M4A/WAV on both JBL PartyBox AND live stream with Auto-Ducking!
+ * - **YouTube Songs / Playlists** (`youtube` mode): official YouTube IFrame Player API on the JBL phone
+ *   with 1-tap "Open in YouTube App" fallback (zero ripping/downloading, 100% compliant!).
  */
 class JblWebServer(
     private val context: Context,
@@ -46,8 +48,9 @@ class JblWebServer(
             serverSocket = ss
             running = true
             AudioState.jblBridgeActive = true
-            AppLog.i("JBL", "Wi-Fi Music Bridge started on port $port")
+            AppLog.i("JBL", "Wi-Fi Music Bridge started on port $port + UDP beacon $BEACON_PORT")
             pool.execute { acceptLoop(ss) }
+            pool.execute { beaconLoop() }
             true
         }.getOrElse {
             AppLog.e("JBL", "Bridge start failed", it)
@@ -76,6 +79,28 @@ class JblWebServer(
         }
     }
 
+    /** Periodic UDP broadcast so the MyLive JBL companion app finds this tablet automatically! */
+    private fun beaconLoop() {
+        val ds = runCatching { DatagramSocket().apply { broadcast = true } }.getOrNull() ?: return
+        ds.use { sock ->
+            while (running) {
+                runCatching {
+                    val ip = localIpv4()
+                    if (ip != null) {
+                        val payload = "MYLIVE_JBL|http://$ip:$port|${prefs.studioName.replace("|", " ")}".toByteArray(Charsets.UTF_8)
+                        val bcastTargets = mutableListOf(InetAddress.getByName("255.255.255.255"))
+                        val subnetBcast = ip.substringBeforeLast('.') + ".255"
+                        runCatching { bcastTargets.add(InetAddress.getByName(subnetBcast)) }
+                        bcastTargets.distinct().forEach { addr ->
+                            runCatching { sock.send(DatagramPacket(payload, payload.size, addr, BEACON_PORT)) }
+                        }
+                    }
+                }
+                runCatching { Thread.sleep(2_000L) }.onFailure { return }
+            }
+        }
+    }
+
     private fun handleClient(socket: Socket) {
         socket.use { s ->
             s.soTimeout = 30_000
@@ -100,8 +125,14 @@ class JblWebServer(
                 }
             }
 
-            // Record live client heartbeat
-            AudioState.jblBridgeLastClientMs = SystemClock.elapsedRealtime()
+            if (path == "/state" || path == "/cmd" || path == "/upload") {
+                AudioState.jblBridgeLastClientMs = SystemClock.elapsedRealtime()
+                val clientTag = queryParam(query, "client")
+                if (clientTag == "app") AudioState.jblClientType = "app"
+                else if (clientTag == "web" || headers["user-agent"]?.contains("Mozilla", true) == true) {
+                    AudioState.jblClientType = "web"
+                }
+            }
 
             when {
                 method == "GET" && path == "/" -> {
@@ -110,10 +141,24 @@ class JblWebServer(
                     out.write(bytes)
                     out.flush()
                 }
+                method == "GET" && path == "/ping" -> {
+                    val bytes = JSONObject()
+                        .put("app", "mylive")
+                        .put("studio", prefs.studioName)
+                        .put("url", bridgeUrl())
+                        .put("apkUrl", JBL_APK_DOWNLOAD_URL)
+                        .toString().toByteArray(Charsets.UTF_8)
+                    writeHeader(out, "200 OK", "application/json", bytes.size.toLong(), cache = false)
+                    out.write(bytes)
+                    out.flush()
+                }
                 method == "GET" && path == "/state" -> {
                     val tracks = prefs.getPlaylist()
+                    val ytTracks = prefs.getYouTubeTracks()
                     val json = JSONObject()
-                        .put("playing", AudioState.musicPlaying && !AudioState.muted)
+                        .put("studio", prefs.studioName)
+                        .put("sourceMode", AudioState.musicSourceMode)
+                        .put("playing", AudioState.musicSourceMode == "files" && AudioState.musicPlaying && !AudioState.muted)
                         .put("index", AudioState.musicIndex)
                         .put("count", tracks.size)
                         .put("title", AudioState.musicTitle)
@@ -121,6 +166,15 @@ class JblWebServer(
                         .put("volume", AudioState.musicSpeakerVol.toDouble())
                         .put("rev", AudioState.musicRev)
                         .put("muted", AudioState.muted)
+                        // Official YouTube player sync state
+                        .put("ytPlaying", AudioState.musicSourceMode == "youtube" && AudioState.ytPlaying && !AudioState.muted)
+                        .put("ytIndex", AudioState.ytIndex)
+                        .put("ytCount", ytTracks.size)
+                        .put("ytId", AudioState.ytId)
+                        .put("ytTitle", AudioState.ytTitle)
+                        .put("ytUrl", AudioState.ytUrl)
+                        .put("ytIsPlaylist", AudioState.ytIsPlaylist)
+                        .put("ytRev", AudioState.ytRev)
                     val bytes = json.toString().toByteArray(Charsets.UTF_8)
                     writeHeader(out, "200 OK", "application/json", bytes.size.toLong(), cache = false)
                     out.write(bytes)
@@ -269,6 +323,9 @@ class JblWebServer(
     }
 
     companion object {
+        const val BEACON_PORT = 8091
+        const val JBL_APK_DOWNLOAD_URL = "https://github.com/atmik-yoga-fitness/MyLive/releases/latest/download/MyLive-JBL.apk"
+
         fun localIpv4(): String? = runCatching {
             NetworkInterface.getNetworkInterfaces().toList()
                 .filter { it.isUp && !it.isLoopback }
@@ -283,31 +340,36 @@ class JblWebServer(
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
-<title>My Live — JBL PartyBox Receiver</title>
+<title>My Live — JBL Speaker Receiver</title>
 <style>
   *{box-sizing:border-box}
-  body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#f8f5ee;color:#1e1b16;padding:20px;display:flex;flex-direction:column;align-items:center;min-height:100vh}
-  .card{width:100%;max-width:440px;background:#ffffff;border:1px solid #e3dac4;border-radius:18px;padding:22px;margin:10px 0;text-align:center;box-shadow:0 4px 16px rgba(0,0,0,.05)}
-  h1{color:#9b7114;font-size:20px;margin:0 0 6px;letter-spacing:.04em}
-  .sub{color:#6b6353;font-size:13px;margin:0 0 14px}
-  .status{display:inline-block;padding:6px 14px;border-radius:20px;font-size:12px;font-weight:700;background:#fff4e0;color:#b45309;margin-bottom:14px}
+  body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#f8f5ee;color:#1e1b16;padding:18px;display:flex;flex-direction:column;align-items:center;min-height:100vh}
+  .card{width:100%;max-width:450px;background:#ffffff;border:1px solid #e3dac4;border-radius:18px;padding:20px;margin:8px 0;text-align:center;box-shadow:0 4px 16px rgba(0,0,0,.05)}
+  h1{color:#9b7114;font-size:19px;margin:0 0 6px}
+  .sub{color:#6b6353;font-size:13px;margin:0 0 12px}
+  .status{display:inline-block;padding:6px 14px;border-radius:20px;font-size:12px;font-weight:700;background:#fff4e0;color:#b45309;margin-bottom:10px}
   .ok{background:#eafbf0;color:#15803d}
-  .track{font-size:16px;font-weight:700;margin:10px 0;min-height:22px;color:#1e1b16}
-  button,.upload{width:100%;border:none;border-radius:12px;padding:15px;font-size:15px;font-weight:700;cursor:pointer;margin:6px 0}
+  .track{font-size:16px;font-weight:700;margin:8px 0;min-height:22px;color:#1e1b16}
+  button,.btn{display:block;width:100%;border:none;border-radius:12px;padding:14px;font-size:14px;font-weight:700;cursor:pointer;margin:6px 0;text-decoration:none}
   .primary{background:linear-gradient(135deg,#e3b94e,#c99a2e,#9b7114);color:#ffffff}
   .alt{background:#f1ece0;color:#1e1b16;border:1px solid #e3dac4}
   .row{display:flex;gap:8px}
+  #ytBox{display:none;margin:10px 0;border-radius:12px;overflow:hidden;background:#000}
+  #ytPlayer{width:100%;aspect-ratio:16/9}
   input[type=file]{display:none}
-  .tip{font-size:13px;color:#4a4337;text-align:left;line-height:1.55}
 </style>
 </head>
 <body>
   <div class="card">
-    <h1>✦ MY LIVE • JBL LINK</h1>
-    <p class="sub">Keep this Android phone paired to your JBL PartyBox via Bluetooth</p>
-    <div id="badge" class="status">Tap below to connect speaker</div>
-    <div id="track" class="track">Waiting for Redmi Pad 2…</div>
-    <button id="enableBtn" class="primary">▶ ENABLE JBL SPEAKER OUTPUT</button>
+    <h1>✦ MY LIVE • JBL RECEIVER</h1>
+    <p class="sub">Keep this Android phone Bluetooth-paired to your JBL PartyBox</p>
+    <div id="badge" class="status">Tap below to start JBL audio</div>
+    <div id="track" class="track">Connecting to Redmi Pad 2…</div>
+    <button id="enableBtn" class="primary">▶ ENABLE JBL SPEAKER</button>
+    <div id="ytBox">
+      <div id="ytPlayer"></div>
+      <a id="openYtApp" class="btn alt" href="#" target="_blank" style="margin:8px 0 0">Open in YouTube App (if blocked)</a>
+    </div>
     <div class="row">
       <button class="alt" onclick="cmd('prev')">⏮ Prev</button>
       <button class="alt" onclick="cmd('toggle')">Play / Pause</button>
@@ -315,27 +377,38 @@ class JblWebServer(
     </div>
   </div>
   <div class="card">
-    <h1>Send Songs to Studio</h1>
-    <p class="sub">Upload MP3 / M4A / WAV from this phone straight into My Live</p>
-    <label class="upload alt" style="display:block">
+    <h1>Best Experience: Download App</h1>
+    <p class="sub">Auto-connects every time &amp; keeps playing when screen locks!</p>
+    <a class="btn primary" href="$JBL_APK_DOWNLOAD_URL">⬇ Download MyLive JBL App (APK)</a>
+  </div>
+  <div class="card">
+    <h1>Send Song Files to Tablet</h1>
+    <p class="sub">Optional: upload MP3 / M4A / WAV files directly to My Live</p>
+    <label class="btn alt">
       + Choose Song File(s)
       <input id="fileInput" type="file" accept="audio/*" multiple>
     </label>
     <div id="upStatus" class="sub" style="margin:6px 0 0"></div>
   </div>
-  <div class="card tip">
-    <strong>Why this sounds amazing:</strong><br>
-    • This phone plays loud music on the <b>JBL PartyBox</b>.<br>
-    • Your <b>Redmi Pad 2</b> streams clean 48 kHz stereo music directly into YouTube, Facebook &amp; Instagram with automatic ducking under your AirPods voice.<br>
-    • Zero room echo! Keep this tab open on screen while live.
-  </div>
 <audio id="player" preload="auto" playsinline></audio>
+<script src="https://www.youtube.com/iframe_api"></script>
 <script>
 const p = document.getElementById('player');
 const badge = document.getElementById('badge');
 const track = document.getElementById('track');
 const btn = document.getElementById('enableBtn');
-let enabled = false, curIdx = -1, curCount = -1;
+const ytBox = document.getElementById('ytBox');
+const openYtApp = document.getElementById('openYtApp');
+let enabled = false, curIdx = -1, curCount = -1, curMode = 'files', curYtId = '', curYtRev = -1;
+let ytPlayer = null, ytReady = false;
+
+function onYouTubeIframeAPIReady() {
+  ytPlayer = new YT.Player('ytPlayer', {
+    height: '220', width: '100%',
+    playerVars: { autoplay: 1, playsinline: 1, rel: 0 },
+    events: { onReady: () => { ytReady = true; } }
+  });
+}
 
 btn.onclick = async () => {
   enabled = true;
@@ -346,31 +419,50 @@ btn.onclick = async () => {
 };
 
 async function cmd(a) {
-  await fetch('/cmd?a=' + a, { method: 'POST' }).catch(()=>{});
+  await fetch('/cmd?client=web&a=' + a, { method: 'POST' }).catch(()=>{});
   setTimeout(poll, 180);
 }
 
 async function poll() {
   try {
-    const r = await fetch('/state', { cache: 'no-store' });
+    const r = await fetch('/state?client=web', { cache: 'no-store' });
     const s = await r.json();
+    curMode = s.sourceMode || 'files';
+    if (curMode === 'youtube') {
+      if (!p.paused) p.pause();
+      ytBox.style.display = s.ytId ? 'block' : 'none';
+      track.textContent = s.ytCount > 0 ? ('YouTube: ' + s.ytTitle) : 'Add a YouTube link on the tablet';
+      badge.textContent = enabled ? (s.ytPlaying ? '● YOUTUBE → JBL PLAYING' : '● YOUTUBE READY (PAUSED)') : 'Tap Enable JBL Speaker';
+      badge.className = 'status' + (enabled ? ' ok' : '');
+      if (s.ytUrl) openYtApp.href = s.ytUrl;
+      if (enabled && ytReady && ytPlayer && s.ytId) {
+        if (s.ytId !== curYtId || s.ytRev !== curYtRev) {
+          curYtId = s.ytId; curYtRev = s.ytRev;
+          if (s.ytIsPlaylist) ytPlayer.loadPlaylist({ listType: 'playlist', list: s.ytId });
+          else ytPlayer.loadVideoById(s.ytId);
+        }
+        ytPlayer.setVolume(Math.round(Math.max(0, Math.min(1, s.volume)) * 100));
+        if (s.ytPlaying) ytPlayer.playVideo(); else ytPlayer.pauseVideo();
+      }
+      return;
+    }
+    // Saved files mode
+    ytBox.style.display = 'none';
+    if (ytReady && ytPlayer && ytPlayer.pauseVideo) try { ytPlayer.pauseVideo(); } catch(e){}
     badge.textContent = enabled ? (s.playing ? '● PLAYING TO JBL' : '● CONNECTED (PAUSED)') : 'Tap Enable JBL Speaker';
     badge.className = 'status' + (enabled ? ' ok' : '');
-    track.textContent = s.count > 0 ? ((s.index + 1) + '/' + s.count + ' — ' + s.title) : 'No songs added yet';
+    track.textContent = s.count > 0 ? ((s.index + 1) + '/' + s.count + ' — ' + s.title) : 'No saved songs yet';
     if (!enabled || s.count === 0) return;
 
     p.volume = Math.max(0, Math.min(1, s.volume));
     if (s.index !== curIdx || s.count !== curCount) {
-      curIdx = s.index;
-      curCount = s.count;
+      curIdx = s.index; curCount = s.count;
       p.src = '/audio/' + curIdx + '?v=' + Date.now();
       p.load();
     }
     if (s.playing) {
       const targetSec = s.positionMs / 1000;
-      if (p.readyState >= 1 && Math.abs(p.currentTime - targetSec) > 1.8) {
-        p.currentTime = targetSec;
-      }
+      if (p.readyState >= 1 && Math.abs(p.currentTime - targetSec) > 1.8) p.currentTime = targetSec;
       if (p.paused) p.play().catch(()=>{});
     } else {
       if (!p.paused) p.pause();
@@ -389,7 +481,7 @@ document.getElementById('fileInput').onchange = async (ev) => {
   for (let i = 0; i < files.length; i++) {
     const f = files[i];
     out.textContent = 'Sending ' + (i+1) + '/' + files.length + ': ' + f.name;
-    const res = await fetch('/upload?name=' + encodeURIComponent(f.name), { method: 'POST', body: f });
+    const res = await fetch('/upload?client=web&name=' + encodeURIComponent(f.name), { method: 'POST', body: f });
     const j = await res.json();
     out.textContent = j.ok ? ('Added: ' + j.title) : (j.error || 'Upload failed');
   }

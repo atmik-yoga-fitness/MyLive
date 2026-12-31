@@ -198,9 +198,17 @@ class MainActivity : Activity() {
     private lateinit var vuVoiceStatus: TextView
     private lateinit var jblStatusText: TextView
     private lateinit var jblLinkText: TextView
+    private lateinit var jblQrImage: ImageView
+    private var lastQrUrl = ""
     private lateinit var phoneStatusCardText: TextView
     private lateinit var musicNowPlayingText: TextView
     private lateinit var playlistContainer: LinearLayout
+    private lateinit var srcFilesBtn: Button
+    private lateinit var srcYtBtn: Button
+    private lateinit var savedDeckBox: LinearLayout
+    private lateinit var ytDeckBox: LinearLayout
+    private lateinit var ytNowPlayingText: TextView
+    private lateinit var ytPlaylistContainer: LinearLayout
     private lateinit var liveTabContainer: LinearLayout
     private lateinit var devicesTabContainer: LinearLayout
     private lateinit var accountsTabContainer: LinearLayout
@@ -917,6 +925,8 @@ class MainActivity : Activity() {
         musicPlayer.setLoop(prefs.bool("musicLoop", true))
         musicPlayer.setShuffle(prefs.bool("musicShuffle", false))
         musicPlayer.setPlaylist(prefs.getPlaylist(), autoPrepare = false)
+        AudioState.musicSourceMode = prefs.musicSourceMode
+        syncYtState(autoPickFirst = true)
         initJblServer()
 
         // Root bright sunlit ivory layout with safe WindowInsets
@@ -968,7 +978,11 @@ class MainActivity : Activity() {
                 reattachPreview(previewSurface.holder)
                 toast("Camera refreshed!")
             },
-            onStartVoiceInput = { startAiVoiceInput() }
+            onStartVoiceInput = { startAiVoiceInput() },
+            onAutoFixAll = { runAiAutoFixAll() },
+            onAutoFindPhone = { selectTab(1); findPhone(false) },
+            onShowJblQr = { selectTab(2); showJblAppQrDialog() },
+            onOpenYtSongs = { selectTab(2); setMusicSourceMode("youtube") }
         )
         aiCoach.attachTo(outer)
 
@@ -988,6 +1002,40 @@ class MainActivity : Activity() {
         if (prefs.phoneUrl.startsWith("rtsp://")) findPhone(silentIfMissing = true)
     }
 
+    private fun computeLiveAlert(): String {
+        if (phase != "live") return ""
+        val failed = active.firstOrNull { connStates[it].startsWith("failed") || connStates[it] == "wrong key" }
+        if (failed != null) return "${Platform.byIndex(failed).displayName} stream ${connStates[failed]} — check network/key!"
+        if (prefs.phoneUrl.isNotEmpty() && !AudioState.phoneConnected) return "iPhone camera disconnected — check upstairs iPhone!"
+        if (prefs.phoneUrl.isNotEmpty() && prefs.audioMode != AudioMode.BACKUP && !AudioState.isPhoneReceivingAudio()) return "iPhone AirPods audio stopped — check AirPods upstairs!"
+        if (prefs.audioMode == AudioMode.JBL_PHONE && !AudioState.isJblPhoneConnected() && (AudioState.musicPlaying || AudioState.ytPlaying)) return "JBL Android phone disconnected — reopen MyLive JBL!"
+        return ""
+    }
+
+    private fun runAiAutoFixAll(): String {
+        val fixes = mutableListOf<String>()
+        if (prefs.audioMode == AudioMode.JBL_PHONE && AudioState.micVol > 0.01f) {
+            AudioState.micVol = 0f; prefs.putFlt("micVol", 0f)
+            fixes.add("set Tablet Mic to 0%")
+        }
+        if (!AudioState.duckEnabled) {
+            AudioState.duckEnabled = true; prefs.putBool("duck", true)
+            fixes.add("turned Auto-Duck ON")
+        }
+        if (prefs.isPlatformOn(2) && preparedShape == ShapeMode.WIDE_16_9 && phase == "idle") {
+            fixes.add("switching to Wide in Tall for Instagram")
+            main.postDelayed({ switchShape(ShapeMode.WIDE_IN_TALL) }, 500L)
+        }
+        if (!AudioState.phoneConnected && prefs.phoneUrl.startsWith("rtsp://")) {
+            findPhone(true)
+            fixes.add("searching Wi-Fi for upstairs iPhone")
+        }
+        if (fixes.isEmpty()) {
+            return "All automatic fixes look good! Check any remaining item with the Go arrow."
+        }
+        return "Done: ${fixes.joinToString(", ")}."
+    }
+
     private fun buildCoachSnapshot() = CoachSnapshot(
         studioName = prefs.studioName,
         phase = phase,
@@ -1001,13 +1049,18 @@ class MainActivity : Activity() {
         phoneConnected = AudioState.phoneConnected,
         phoneVoice = AudioState.isPhoneHearingVoice(),
         jblLinked = AudioState.isJblPhoneConnected(),
+        jblClientType = AudioState.jblClientType,
         jblUrl = jblServer?.bridgeUrl() ?: "http://${JblWebServer.localIpv4() ?: "tablet-ip"}:8090",
         songCount = prefs.getPlaylist().size,
-        musicPlaying = AudioState.musicPlaying,
+        ytSongCount = prefs.getYouTubeTracks().size,
+        musicSourceMode = AudioState.musicSourceMode,
+        musicPlaying = AudioState.musicPlaying || AudioState.ytPlaying,
         shapeMode = preparedShape,
         audioMode = prefs.audioMode,
         titleSet = prefs.str("title").isNotEmpty(),
-        tabletMicOff = AudioState.micVol <= 0.01f
+        tabletMicOff = AudioState.micVol <= 0.01f,
+        duckEnabled = AudioState.duckEnabled,
+        liveAlert = computeLiveAlert()
     )
 
     private fun startAiVoiceInput() {
@@ -1137,8 +1190,13 @@ class MainActivity : Activity() {
             textSize = 12f; layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(5) }
         }
         musicBtn = StudioUi.button(this, "Music ▶", heightDp = 50) {
-            if (prefs.getPlaylist().isEmpty()) { toast("Add a song in the Sound tab first"); selectTab(2) }
-            else musicPlayer.togglePlayPause()
+            if (AudioState.musicSourceMode == "youtube") {
+                if (prefs.getYouTubeTracks().isEmpty()) { toast("Add a YouTube link in the Sound tab first"); selectTab(2) }
+                else ytToggle()
+            } else {
+                if (prefs.getPlaylist().isEmpty()) { toast("Add a song in the Sound tab first"); selectTab(2) }
+                else musicPlayer.togglePlayPause()
+            }
         }.apply {
             textSize = 12f; layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(5) }
         }
@@ -1457,43 +1515,112 @@ class MainActivity : Activity() {
         })
         col.addView(volCard)
 
-        // JBL Android Phone Link (Clear & Simple!)
-        col.addView(StudioUi.sectionTitle(this, "Connect JBL Android Phone (Upstairs)"))
+        // JBL Android Phone Link WITH Live Scannable QR Code + Companion App QR!
+        col.addView(StudioUi.sectionTitle(this, "Connect JBL Android Phone (Scan QR)"))
         val jblCard = StudioUi.card(this, Palette.GOLD_TINT, Palette.GOLD, 12)
         jblStatusText = StudioUi.label(this, "Waiting for JBL Android phone…", 13f, Palette.WARN, bold = true)
-        jblLinkText = StudioUi.label(this, jblServer?.bridgeUrl() ?: "http://<tablet-ip>:8090", 16f, Palette.CREAM, bold = true).apply {
-            setPadding(0, dp(4), 0, dp(4))
+        val initUrl = jblServer?.bridgeUrl() ?: "http://${JblWebServer.localIpv4() ?: "tablet-ip"}:8090"
+        jblLinkText = StudioUi.label(this, initUrl, 13f, Palette.CREAM, bold = true)
+        jblQrImage = ImageView(this).apply {
+            background = StudioUi.rounded(0xFFFFFFFF.toInt(), 12, Palette.BORDER, 1, this@MainActivity)
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            layoutParams = LinearLayout.LayoutParams(dp(120), dp(120)).apply { rightMargin = dp(12) }
         }
-        jblCard.addView(jblStatusText)
-        jblCard.addView(StudioUi.label(this, "On the upstairs Android phone paired to JBL, open Chrome and type this link, then tap Enable JBL Speaker:", 12f, Palette.MUTED))
-        jblCard.addView(jblLinkText)
+        updateJblQrIfNeeded(initUrl)
         jblCard.addView(StudioUi.row(this).apply {
-            addView(StudioUi.button(this@MainActivity, "Copy Link", primary = true, heightDp = 38) {
+            addView(jblQrImage)
+            addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                addView(jblStatusText)
+                addView(StudioUi.label(this@MainActivity, "Scan this QR with the upstairs Android phone (or open the MyLive JBL app — it auto-connects!).", 11f, Palette.MUTED).apply {
+                    setPadding(0, dp(3), 0, dp(4))
+                })
+                addView(jblLinkText)
+            })
+        })
+        jblCard.addView(StudioUi.row(this).apply {
+            setPadding(0, dp(8), 0, 0)
+            addView(StudioUi.button(this@MainActivity, "Get JBL App (QR)", primary = true, heightDp = 38) {
+                showJblAppQrDialog()
+            }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1.3f).apply { rightMargin = dp(4) } })
+            addView(StudioUi.button(this@MainActivity, "Copy Link", heightDp = 38) {
                 val url = jblServer?.bridgeUrl() ?: "http://${JblWebServer.localIpv4() ?: "tablet-ip"}:8090"
                 copyText("JBL Link", url); toast("Copied: $url")
-            }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(4) } })
-            addView(StudioUi.button(this@MainActivity, "Refresh", heightDp = 38) {
-                jblLinkText.text = jblServer?.bridgeUrl() ?: "Connect Wi-Fi first"
-            }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) })
+            }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 0.9f).apply { rightMargin = dp(4) } })
+            addView(StudioUi.button(this@MainActivity, "↻", heightDp = 38) {
+                val u = jblServer?.bridgeUrl() ?: "Connect Wi-Fi first"
+                jblLinkText.text = u
+                if (u.startsWith("http://")) updateJblQrIfNeeded(u, force = true)
+            }.apply { layoutParams = LinearLayout.LayoutParams(dp(42), -2) })
         })
         col.addView(jblCard)
 
-        // Simple Songs Card
-        col.addView(StudioUi.sectionTitle(this, "Songs for Class"))
+        // Flexible Dual Music Deck (Saved MP3/M4A Files OR YouTube Links / Playlists!)
+        col.addView(StudioUi.sectionTitle(this, "Music for Class (Flexible: Files + YouTube)"))
         val plCard = StudioUi.card(this)
-        musicNowPlayingText = StudioUi.label(this, "No songs added yet", 12f, Palette.GOLD_DARK, bold = true)
-        plCard.addView(musicNowPlayingText)
+        srcFilesBtn = StudioUi.button(this, "Saved Songs (Live Best)", primary = prefs.musicSourceMode == "files", heightDp = 36) {
+            setMusicSourceMode("files")
+        }.apply { textSize = 11f; layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(4) } }
+        srcYtBtn = StudioUi.button(this, "YouTube Songs", primary = prefs.musicSourceMode == "youtube", heightDp = 36) {
+            setMusicSourceMode("youtube")
+        }.apply { textSize = 11f; layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }
         plCard.addView(StudioUi.row(this).apply {
-            setPadding(0, dp(6), 0, dp(4))
-            addView(StudioUi.button(this@MainActivity, "⏮", heightDp = 40) { musicPlayer.prev() }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 0.8f).apply { rightMargin = dp(4) } })
-            addView(StudioUi.button(this@MainActivity, "Play / Pause", primary = true, heightDp = 40) { musicPlayer.togglePlayPause() }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1.8f).apply { rightMargin = dp(4) } })
-            addView(StudioUi.button(this@MainActivity, "⏭", heightDp = 40) { musicPlayer.next() }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 0.8f) })
+            setPadding(0, 0, 0, dp(6))
+            addView(srcFilesBtn); addView(srcYtBtn)
         })
-        plCard.addView(StudioUi.button(this, "+ Add Songs from This Tablet", heightDp = 40) {
-            pickDocument(REQ_MUSIC, "audio/*", multiple = true)
-        })
+
+        // Saved Song Files Deck
+        musicNowPlayingText = StudioUi.label(this, "No songs added yet", 12f, Palette.GOLD_DARK, bold = true)
         playlistContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        plCard.addView(playlistContainer)
+        savedDeckBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(StudioUi.label(this@MainActivity, "Best for live! Heard on BOTH JBL speaker AND online viewers with zero copyright muting.", 11f, Palette.MUTED).apply { setPadding(0, 0, 0, dp(4)) })
+            addView(musicNowPlayingText)
+            addView(StudioUi.row(this@MainActivity).apply {
+                setPadding(0, dp(6), 0, dp(4))
+                addView(StudioUi.button(this@MainActivity, "⏮", heightDp = 40) { musicPlayer.prev() }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 0.8f).apply { rightMargin = dp(4) } })
+                addView(StudioUi.button(this@MainActivity, "Play / Pause", primary = true, heightDp = 40) { setMusicSourceMode("files"); musicPlayer.togglePlayPause() }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1.8f).apply { rightMargin = dp(4) } })
+                addView(StudioUi.button(this@MainActivity, "⏭", heightDp = 40) { musicPlayer.next() }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 0.8f) })
+            })
+            addView(StudioUi.row(this@MainActivity).apply {
+                addView(StudioUi.button(this@MainActivity, "+ Add Song Files", heightDp = 38) {
+                    pickDocument(REQ_MUSIC, "audio/*", multiple = true)
+                }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1.2f).apply { rightMargin = dp(4) } })
+                addView(StudioUi.button(this@MainActivity, "YouTube Free Library", heightDp = 38) {
+                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://studio.youtube.com"))) }
+                }.apply { textSize = 11f; layoutParams = LinearLayout.LayoutParams(0, -2, 1.1f) })
+            })
+            addView(playlistContainer)
+        }
+
+        // Official YouTube Songs / Playlists Deck
+        ytNowPlayingText = StudioUi.label(this, "No YouTube songs yet", 12f, Palette.GOLD_DARK, bold = true)
+        ytPlaylistContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        ytDeckBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(StudioUi.label(this@MainActivity, "Plays on the upstairs JBL phone using the official YouTube player. Note: viewers hear room music via AirPods. For direct stream audio without copyright mute, use Saved Songs.", 11f, Palette.MUTED).apply { setPadding(0, 0, 0, dp(4)) })
+            addView(ytNowPlayingText)
+            addView(StudioUi.row(this@MainActivity).apply {
+                setPadding(0, dp(6), 0, dp(4))
+                addView(StudioUi.button(this@MainActivity, "⏮", heightDp = 40) { ytPrev() }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 0.8f).apply { rightMargin = dp(4) } })
+                addView(StudioUi.button(this@MainActivity, "Play / Pause", primary = true, heightDp = 40) { ytToggle() }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1.8f).apply { rightMargin = dp(4) } })
+                addView(StudioUi.button(this@MainActivity, "⏭", heightDp = 40) { ytNext() }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 0.8f) })
+            })
+            addView(StudioUi.row(this@MainActivity).apply {
+                addView(StudioUi.button(this@MainActivity, "+ Paste YouTube Link", heightDp = 38) {
+                    addYouTubeSongDialog()
+                }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1.3f).apply { rightMargin = dp(4) } })
+                addView(StudioUi.button(this@MainActivity, "Open YouTube", heightDp = 38) {
+                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://music.youtube.com"))) }
+                }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) })
+            })
+            addView(ytPlaylistContainer)
+        }
+
+        plCard.addView(savedDeckBox)
+        plCard.addView(ytDeckBox)
         col.addView(plCard)
 
         // Optional collapsed Advanced Sound panel (keeps UI ultra-clean!)
@@ -1539,20 +1666,148 @@ class MainActivity : Activity() {
         return col
     }
 
+    private fun updateJblQrIfNeeded(url: String, force: Boolean = false) {
+        if (!::jblQrImage.isInitialized || (!force && url == lastQrUrl) || !url.startsWith("http://")) return
+        lastQrUrl = url
+        QrUtils.makeQrBitmap(url, 400)?.let { jblQrImage.setImageBitmap(it) }
+    }
+
+    private fun showJblAppQrDialog() {
+        val apkUrl = JblWebServer.JBL_APK_DOWNLOAD_URL
+        val qr = QrUtils.makeQrBitmap(apkUrl, 512)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(20), dp(14), dp(20), dp(8))
+            addView(StudioUi.label(this@MainActivity, "Scan this QR with your upstairs Android phone camera to download & install the MyLive JBL companion app:", 13f, Palette.CREAM).apply {
+                gravity = Gravity.CENTER
+            })
+            if (qr != null) {
+                addView(ImageView(this@MainActivity).apply {
+                    setImageBitmap(qr)
+                    layoutParams = LinearLayout.LayoutParams(dp(210), dp(210)).apply { topMargin = dp(12); bottomMargin = dp(8) }
+                })
+            }
+            addView(StudioUi.label(this@MainActivity, "Once installed, just open MyLive JBL — it finds this Redmi Pad 2 automatically every time and keeps playing with screen off!", 11f, Palette.MUTED).apply {
+                gravity = Gravity.CENTER
+            })
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Download MyLive JBL App")
+            .setView(box)
+            .setPositiveButton("OK", null)
+            .setNeutralButton("Copy APK Link") { _, _ -> copyText("MyLive JBL APK", apkUrl); toast("Copied APK link!") }
+            .show()
+    }
+
+    private fun setMusicSourceMode(mode: String) {
+        val m = if (mode == "youtube") "youtube" else "files"
+        prefs.musicSourceMode = m
+        AudioState.musicSourceMode = m
+        if (m == "youtube" && AudioState.musicPlaying) musicPlayer.pause()
+        if (m == "files" && AudioState.ytPlaying) { AudioState.ytPlaying = false; AudioState.ytRev++ }
+        refreshMusicUi()
+    }
+
+    private fun syncYtState(autoPickFirst: Boolean = false) {
+        val list = prefs.getYouTubeTracks()
+        AudioState.ytCount = list.size
+        if (list.isEmpty()) {
+            AudioState.ytIndex = 0; AudioState.ytId = ""; AudioState.ytTitle = "No YouTube song"; AudioState.ytUrl = ""; AudioState.ytIsPlaylist = false; AudioState.ytPlaying = false
+            return
+        }
+        val idx = if (autoPickFirst && AudioState.ytIndex !in list.indices) 0 else AudioState.ytIndex.coerceIn(0, list.lastIndex)
+        val t = list[idx]
+        AudioState.ytIndex = idx; AudioState.ytId = t.id; AudioState.ytTitle = t.title; AudioState.ytUrl = t.url; AudioState.ytIsPlaylist = t.isPlaylist
+    }
+
+    private fun playYtIndex(idx: Int) {
+        val list = prefs.getYouTubeTracks()
+        if (idx !in list.indices) return
+        setMusicSourceMode("youtube")
+        AudioState.ytIndex = idx
+        syncYtState()
+        AudioState.ytPlaying = true
+        AudioState.ytRev++
+        refreshMusicUi()
+    }
+
+    private fun ytToggle() {
+        val list = prefs.getYouTubeTracks()
+        if (list.isEmpty()) { addYouTubeSongDialog(); return }
+        setMusicSourceMode("youtube")
+        syncYtState()
+        AudioState.ytPlaying = !AudioState.ytPlaying
+        refreshMusicUi()
+    }
+
+    private fun ytNext() {
+        val list = prefs.getYouTubeTracks()
+        if (list.isEmpty()) return
+        playYtIndex((AudioState.ytIndex + 1) % list.size)
+    }
+
+    private fun ytPrev() {
+        val list = prefs.getYouTubeTracks()
+        if (list.isEmpty()) return
+        playYtIndex((AudioState.ytIndex - 1 + list.size) % list.size)
+    }
+
+    private fun addYouTubeSongDialog() {
+        val linkInput = EditText(this).apply {
+            hint = "Paste YouTube or YouTube Music link"; setTextColor(Palette.CREAM); setHintTextColor(Palette.MUTED)
+        }
+        val titleInput = EditText(this).apply {
+            hint = "Song / Playlist name (optional)"; setTextColor(Palette.CREAM); setHintTextColor(Palette.MUTED)
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(12), dp(20), dp(4))
+            addView(linkInput); addView(titleInput)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Add YouTube Song or Playlist")
+            .setMessage("Paste any YouTube video, YouTube Music, or playlist link. It will play on your upstairs JBL phone automatically!")
+            .setView(box)
+            .setPositiveButton("ADD SONG") { _, _ ->
+                val parsed = YouTubeTrack.parseUrl(linkInput.text.toString(), titleInput.text.toString())
+                if (parsed == null) { toast("Could not recognize that YouTube link"); return@setPositiveButton }
+                val list = prefs.getYouTubeTracks().toMutableList().apply { add(parsed) }
+                prefs.setYouTubeTracks(list)
+                setMusicSourceMode("youtube")
+                AudioState.ytIndex = list.lastIndex
+                syncYtState()
+                AudioState.ytRev++
+                toast("Added: ${parsed.title} ✓")
+                refreshMusicUi()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     private fun refreshMusicUi() {
         if (!::musicNowPlayingText.isInitialized) return
+        val ytMode = prefs.musicSourceMode == "youtube"
+        if (::srcFilesBtn.isInitialized) {
+            srcFilesBtn.setTextColor(if (!ytMode) 0xFFFFFFFF.toInt() else Palette.CREAM)
+            srcFilesBtn.background = if (!ytMode) StudioUi.gradient(intArrayOf(Palette.GOLD_LIGHT, Palette.GOLD, Palette.GOLD_DARK), 12, this) else StudioUi.rounded(Palette.CARD_ALT, 12, Palette.BORDER, 1, this)
+            srcYtBtn.setTextColor(if (ytMode) 0xFFFFFFFF.toInt() else Palette.CREAM)
+            srcYtBtn.background = if (ytMode) StudioUi.gradient(intArrayOf(Palette.GOLD_LIGHT, Palette.GOLD, Palette.GOLD_DARK), 12, this) else StudioUi.rounded(Palette.CARD_ALT, 12, Palette.BORDER, 1, this)
+            savedDeckBox.visibility = if (!ytMode) View.VISIBLE else View.GONE
+            ytDeckBox.visibility = if (ytMode) View.VISIBLE else View.GONE
+        }
+
         val tracks = prefs.getPlaylist()
-        musicNowPlayingText.text = if (tracks.isEmpty()) "No songs yet — add songs here OR upload from JBL phone"
+        musicNowPlayingText.text = if (tracks.isEmpty()) "No saved songs yet — add files here OR upload from JBL phone"
         else "${if (AudioState.musicPlaying) "♪ Playing" else "⏸ Paused"}: ${AudioState.musicTitle} (${(AudioState.musicIndex + 1).coerceAtMost(tracks.size)}/${tracks.size})"
         playlistContainer.removeAllViews()
         tracks.forEachIndexed { idx, t ->
-            val current = idx == AudioState.musicIndex && AudioState.musicPlaying
+            val current = !ytMode && idx == AudioState.musicIndex && AudioState.musicPlaying
             playlistContainer.addView(StudioUi.row(this).apply {
                 background = StudioUi.rounded(if (current) Palette.LIVE_BG else Palette.CARD_ALT, 10, if (current) Palette.LIVE else 0, if (current) 1 else 0, this@MainActivity)
                 setPadding(dp(10), dp(7), dp(8), dp(7))
                 layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) }
                 addView(StudioUi.label(this@MainActivity, "${idx + 1}. ${t.title}", 12f, if (current) Palette.LIVE else Palette.CREAM, current).apply {
-                    setOnClickListener { musicPlayer.playIndex(idx) }
+                    setOnClickListener { setMusicSourceMode("files"); musicPlayer.playIndex(idx) }
                 }, LinearLayout.LayoutParams(0, -2, 1f))
                 addView(StudioUi.label(this@MainActivity, "✕", 14f, Palette.MUTED, bold = true).apply {
                     setPadding(dp(10), dp(2), dp(6), dp(2))
@@ -1562,6 +1817,31 @@ class MainActivity : Activity() {
                     }
                 })
             })
+        }
+
+        if (::ytNowPlayingText.isInitialized) {
+            val ytList = prefs.getYouTubeTracks()
+            ytNowPlayingText.text = if (ytList.isEmpty()) "No YouTube songs yet — tap '+ Paste YouTube Link' above"
+            else "${if (AudioState.ytPlaying) "♪ Playing on JBL" else "⏸ Ready"}: ${AudioState.ytTitle} (${(AudioState.ytIndex + 1).coerceAtMost(ytList.size)}/${ytList.size})"
+            ytPlaylistContainer.removeAllViews()
+            ytList.forEachIndexed { idx, t ->
+                val current = ytMode && idx == AudioState.ytIndex && AudioState.ytPlaying
+                ytPlaylistContainer.addView(StudioUi.row(this).apply {
+                    background = StudioUi.rounded(if (current) Palette.LIVE_BG else Palette.CARD_ALT, 10, if (current) Palette.LIVE else 0, if (current) 1 else 0, this@MainActivity)
+                    setPadding(dp(10), dp(7), dp(8), dp(7))
+                    layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) }
+                    addView(StudioUi.label(this@MainActivity, "${idx + 1}. ${if (t.isPlaylist) "☰ " else "▶ "}${t.title}", 12f, if (current) Palette.LIVE else Palette.CREAM, current).apply {
+                        setOnClickListener { playYtIndex(idx) }
+                    }, LinearLayout.LayoutParams(0, -2, 1f))
+                    addView(StudioUi.label(this@MainActivity, "✕", 14f, Palette.MUTED, bold = true).apply {
+                        setPadding(dp(10), dp(2), dp(6), dp(2))
+                        setOnClickListener {
+                            val updated = ytList.toMutableList().apply { removeAt(idx) }
+                            prefs.setYouTubeTracks(updated); syncYtState(autoPickFirst = true); AudioState.ytRev++; refreshMusicUi()
+                        }
+                    })
+                })
+            }
         }
         refreshQuickBar()
     }
@@ -1722,22 +2002,25 @@ class MainActivity : Activity() {
                 phoneStatusCardText.setTextColor(if (AudioState.phoneConnected) Palette.LIVE else Palette.WARN)
             }
             val jblLinked = AudioState.isJblPhoneConnected()
+            val jblKind = if (AudioState.jblClientType == "app") "App" else "Web"
             if (::jblPill.isInitialized) {
                 when {
-                    jblLinked -> setPill(jblPill, "JBL ✓ Linked", Palette.LIVE, Palette.LIVE_BG)
+                    jblLinked -> setPill(jblPill, "JBL $jblKind ✓", Palette.LIVE, Palette.LIVE_BG)
                     prefs.jblBridgeEnabled -> setPill(jblPill, "JBL Waiting", Palette.GOLD_DARK, Palette.GOLD_TINT)
                     else -> setPill(jblPill, "JBL Off", Palette.MUTED, Palette.CARD_ALT)
                 }
             }
             if (::jblStatusText.isInitialized) {
                 jblStatusText.text = when {
-                    jblLinked -> "✓ Upstairs JBL Android Phone Connected!"
-                    prefs.jblBridgeEnabled -> "Waiting for JBL Android phone to open this link…"
+                    jblLinked -> "✓ JBL Phone Connected ($jblKind Mode)!"
+                    prefs.jblBridgeEnabled -> "Waiting for JBL phone — scan QR or open MyLive JBL app…"
                     else -> "JBL Wi-Fi link is turned off"
                 }
                 jblStatusText.setTextColor(if (jblLinked) Palette.LIVE else Palette.WARN)
             }
-            if (::jblLinkText.isInitialized) jblLinkText.text = jblServer?.bridgeUrl() ?: "Bridge off"
+            val liveBridgeUrl = jblServer?.bridgeUrl() ?: ""
+            if (::jblLinkText.isInitialized) jblLinkText.text = liveBridgeUrl.ifEmpty { "Bridge off" }
+            if (liveBridgeUrl.startsWith("http://")) updateJblQrIfNeeded(liveBridgeUrl)
             if (::iphoneBanner.isInitialized) {
                 iphoneBanner.visibility = if (prefs.phoneUrl.isEmpty() && currentScene == Scene.CAMERA && phase == "idle") View.VISIBLE else View.GONE
             }
@@ -1798,7 +2081,8 @@ class MainActivity : Activity() {
         muteBtn.text = if (AudioState.muted) "🔇 MUTED" else "Sound On"
         muteBtn.setTextColor(if (AudioState.muted) 0xFFFFFFFF.toInt() else Palette.CREAM)
         muteBtn.background = if (AudioState.muted) StudioUi.rounded(Palette.ERROR, 12, 0, 0, this) else StudioUi.rounded(Palette.CARD_ALT, 12, Palette.BORDER, 1, this)
-        musicBtn.text = if (AudioState.musicPlaying) "Music ⏸" else "Music ▶"
+        val anyMusicPlaying = if (AudioState.musicSourceMode == "youtube") AudioState.ytPlaying else AudioState.musicPlaying
+        musicBtn.text = if (anyMusicPlaying) "Music ⏸" else "Music ▶"
         recBtn.text = if (isRecordingLocal) "● REC" else if (prefs.recordLocally) "Rec Auto" else "Record Off"
         recBtn.setTextColor(if (isRecordingLocal) Palette.ERROR else Palette.CREAM)
 
@@ -2509,7 +2793,16 @@ class MainActivity : Activity() {
             },
             onControl = { action ->
                 main.post {
-                    when (action) { "next" -> musicPlayer.next(); "prev" -> musicPlayer.prev(); else -> musicPlayer.togglePlayPause() }
+                    when (action) {
+                        "mode_files" -> setMusicSourceMode("files")
+                        "mode_youtube" -> setMusicSourceMode("youtube")
+                        "yt_next" -> ytNext()
+                        "yt_prev" -> ytPrev()
+                        "yt_toggle" -> ytToggle()
+                        "next" -> if (AudioState.musicSourceMode == "youtube") ytNext() else musicPlayer.next()
+                        "prev" -> if (AudioState.musicSourceMode == "youtube") ytPrev() else musicPlayer.prev()
+                        else -> if (AudioState.musicSourceMode == "youtube") ytToggle() else musicPlayer.togglePlayPause()
+                    }
                     refreshMusicUi()
                 }
             }
