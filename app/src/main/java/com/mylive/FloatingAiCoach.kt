@@ -752,6 +752,8 @@ class FloatingAiCoach(
                     "Studio check: $okCount/${steps.size} ready.\nStill pending:\n$missing"
                 }
             }
+            hasAny(q, "preset", "meditation", "zumba", "group", "thumbnail", "preview", "look", "screen show") ->
+                "Use Class Presets at the top of the Live tab! Tap Meditation, Zumba, Yoga Flow, or save your own preset — it automatically loads the saved Title, Description, Thumbnail, Platforms, Screen Shape, AND Songs in 1 tap. You can also tap ▶ next to any song to preview it privately on this tablet, and tap Preview YT / FB / IG to see exactly how viewers see your live!"
             hasAny(q, "youtube", "yt song", "playlist", "gaana", "copyright", "library") -> {
                 main.post { addQuickAction("Open YouTube Songs") { onOpenYtSongs() } }
                 "In Sound tab you have TWO flexible options:\n1) Saved Songs (MP3/M4A — including free YouTube Audio Library downloads): best for live streaming because JBL and online viewers hear clean synced music with auto-ducking and zero copyright mute.\n2) YouTube Songs: paste any YouTube video or playlist link on this tablet and it plays on the upstairs JBL phone using the official YouTube player!"

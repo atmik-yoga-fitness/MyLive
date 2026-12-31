@@ -1280,6 +1280,60 @@ class MainActivity : Activity() {
     private fun rebuildLiveTab() {
         liveTabContainer.removeAllViews()
 
+        // Step 0: 1-Tap Class Presets (Meditation, Zumba, Yoga Flow + Custom!)
+        val presets = prefs.getClassPresets()
+        val activePreset = presets.firstOrNull { it.id == prefs.activePresetId }
+        liveTabContainer.addView(StudioUi.sectionTitle(this, "Class Presets (1-Tap Title, Photo, Details & Songs)"))
+        val presetCard = StudioUi.card(this, Palette.GOLD_TINT, Palette.GOLD, 10)
+        // Wrap preset chips neatly in rows of 3
+        presets.chunked(3).forEach { rowItems ->
+            presetCard.addView(StudioUi.row(this).apply {
+                setPadding(0, 0, 0, dp(4))
+                rowItems.forEachIndexed { idx, preset ->
+                    val isSel = preset.id == prefs.activePresetId
+                    addView(StudioUi.button(this@MainActivity, preset.name, primary = isSel, heightDp = 38) {
+                        applyClassPreset(preset)
+                    }.apply {
+                        textSize = 11f
+                        setPadding(dp(4), dp(2), dp(4), dp(2))
+                        layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply {
+                            if (idx < rowItems.lastIndex) rightMargin = dp(4)
+                        }
+                    })
+                }
+                repeat(3 - rowItems.size) {
+                    addView(View(this@MainActivity), LinearLayout.LayoutParams(0, 1, 1f))
+                }
+            })
+        }
+        val activeSummary = if (activePreset != null) {
+            "Active: ${activePreset.name} • ${if (activePreset.thumbUri.isNotEmpty()) "Photo ✓" else "No photo"} • ${activePreset.fileTracks.size + activePreset.ytTracks.size} song(s)"
+        } else {
+            "Tap a preset above (e.g. Meditation / Zumba) to load everything in 1 click."
+        }
+        presetCard.addView(StudioUi.label(this, activeSummary, 11f, Palette.MUTED).apply { setPadding(dp(2), dp(2), dp(2), dp(4)) })
+        presetCard.addView(StudioUi.row(this).apply {
+            addView(StudioUi.button(this@MainActivity, if (activePreset != null) "Update '${activePreset.name}'" else "Save Current", heightDp = 34) {
+                if (activePreset != null) updatePresetFromCurrent(activePreset) else saveNewPresetDialog()
+            }.apply {
+                textSize = 10f
+                layoutParams = LinearLayout.LayoutParams(0, -2, 1.25f).apply { rightMargin = dp(4) }
+            })
+            addView(StudioUi.button(this@MainActivity, "+ New Preset", heightDp = 34) {
+                saveNewPresetDialog()
+            }.apply {
+                textSize = 10f
+                layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(4) }
+            })
+            addView(StudioUi.button(this@MainActivity, "Manage", heightDp = 34) {
+                managePresetsDialog()
+            }.apply {
+                textSize = 10f
+                layoutParams = LinearLayout.LayoutParams(0, -2, 0.85f)
+            })
+        })
+        liveTabContainer.addView(presetCard)
+
         // Step 1: Platforms
         liveTabContainer.addView(StudioUi.sectionTitle(this, "Step 1 — Where to go live?"))
         val combos = listOf(
@@ -1361,33 +1415,61 @@ class MainActivity : Activity() {
         }
         liveTabContainer.addView(shapeCard)
 
-        // Step 3: Title & Thumbnail
-        liveTabContainer.addView(StudioUi.sectionTitle(this, "Step 3 — Class title & photo"))
+        // Step 3: Title, Description, Thumbnail & Viewer Preview
+        liveTabContainer.addView(StudioUi.sectionTitle(this, "Step 3 — Title, Description & Thumbnail"))
         val detCard = StudioUi.card(this)
-        val curTitle = prefs.str("title").ifEmpty { "Tap 'Set Title' to write today's class name" }
+        val curTitle = prefs.str("title").ifEmpty { "Tap 'Title' to write today's class name" }
+        val curDesc = prefs.str("desc")
         detCard.addView(StudioUi.label(this, curTitle, 13f, Palette.CREAM, bold = true))
+        if (curDesc.isNotEmpty()) {
+            detCard.addView(StudioUi.label(this, curDesc.take(90) + if (curDesc.length > 90) "…" else "", 11f, Palette.MUTED).apply {
+                setPadding(0, dp(2), 0, 0)
+            })
+        }
         val sharedThumb = prefs.str("thumb")
         if (sharedThumb.isNotEmpty()) {
             runCatching {
                 detCard.addView(ImageView(this).apply {
-                    adjustViewBounds = true; maxHeight = dp(90); setImageURI(Uri.parse(sharedThumb))
+                    adjustViewBounds = true; maxHeight = dp(105); setImageURI(Uri.parse(sharedThumb))
                     layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6); bottomMargin = dp(4) }
+                    setOnClickListener { pickDocument(REQ_THUMB_SHARED, "image/*") }
                 })
             }
         }
         detCard.addView(StudioUi.row(this).apply {
             setPadding(0, dp(6), 0, 0)
-            addView(StudioUi.button(this@MainActivity, "Set Title", heightDp = 38) { editPlatformDetails(-1) }.apply {
-                layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(4) }
+            addView(StudioUi.button(this@MainActivity, "Title", heightDp = 36) { editPlatformDetails(-1) }.apply {
+                textSize = 11f; layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(4) }
             })
-            addView(StudioUi.button(this@MainActivity, "Details", heightDp = 38) { editDescription() }.apply {
-                layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(4) }
+            addView(StudioUi.button(this@MainActivity, "Description", heightDp = 36) { editDescription() }.apply {
+                textSize = 11f; layoutParams = LinearLayout.LayoutParams(0, -2, 1.15f).apply { rightMargin = dp(4) }
             })
-            addView(StudioUi.button(this@MainActivity, "Photo", heightDp = 38) { pickDocument(REQ_THUMB_SHARED, "image/*") }.apply {
-                layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+            addView(StudioUi.button(this@MainActivity, "Thumbnail", heightDp = 36) { pickDocument(REQ_THUMB_SHARED, "image/*") }.apply {
+                textSize = 11f; layoutParams = LinearLayout.LayoutParams(0, -2, 1.1f)
             })
         })
-        detCard.addView(StudioUi.button(this, "Schedule for Later (YT / FB)", heightDp = 36) { openSchedulePicker() })
+        detCard.addView(StudioUi.row(this).apply {
+            setPadding(0, dp(4), 0, 0)
+            addView(StudioUi.button(this@MainActivity, "Per-Platform (YT/FB/IG)", heightDp = 34) {
+                AlertDialog.Builder(this@MainActivity).setTitle("Customize per platform")
+                    .setItems(arrayOf("YouTube title / thumbnail / audience", "Facebook title / thumbnail / audience", "Instagram title / thumbnail / audience")) { _, n ->
+                        editPlatformDetails(n)
+                    }.setNegativeButton("Close", null).show()
+            }.apply { textSize = 10f; layoutParams = LinearLayout.LayoutParams(0, -2, 1.15f).apply { rightMargin = dp(4) } })
+            addView(StudioUi.button(this@MainActivity, "Schedule (YT/FB)", heightDp = 34) { openSchedulePicker() }.apply {
+                textSize = 10f; layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+            })
+        })
+        // 1-Tap Realistic Viewer Screen Preview
+        detCard.addView(StudioUi.label(this, "Preview how viewers see your live:", 11f, Palette.GOLD_DARK, bold = true).apply {
+            setPadding(dp(2), dp(8), dp(2), dp(2))
+        })
+        detCard.addView(StudioUi.row(this).apply {
+            addView(StudioUi.button(this@MainActivity, "Preview YT", heightDp = 34) { demo(0) }.apply { textSize = 10f; layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(3) } })
+            addView(StudioUi.button(this@MainActivity, "Preview FB", heightDp = 34) { demo(1) }.apply { textSize = 10f; layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(3) } })
+            addView(StudioUi.button(this@MainActivity, "Preview IG", heightDp = 34) { demo(2) }.apply { textSize = 10f; layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(3) } })
+            addView(StudioUi.button(this@MainActivity, "Off", heightDp = 34) { demo(-1) }.apply { textSize = 10f; layoutParams = LinearLayout.LayoutParams(0, -2, 0.65f) })
+        })
         liveTabContainer.addView(detCard)
 
         if (prefs.scheduledYtBroadcastId.isNotEmpty() || prefs.scheduledFbLiveId.isNotEmpty()) {
@@ -1396,6 +1478,152 @@ class MainActivity : Activity() {
             sc.addView(StudioUi.button(this, "Cancel Scheduled", heightDp = 36) { cancelScheduledDialog() })
             liveTabContainer.addView(sc)
         }
+    }
+
+    private fun applyClassPreset(preset: ClassPreset) {
+        if (phase != "idle") { toast("End the live before switching preset"); return }
+        prefs.activePresetId = preset.id
+        if (preset.title.isNotEmpty()) {
+            prefs.putStr("title", preset.title)
+            for (i in 0..2) prefs.remove("title$i")
+        }
+        prefs.putStr("desc", preset.description)
+        if (preset.thumbUri.isNotEmpty()) {
+            prefs.putStr("thumb", preset.thumbUri)
+            for (i in 0..2) prefs.remove("thumb$i")
+        }
+        for (i in 0..2) prefs.setPlatformOn(i, i in preset.platforms)
+        if (preset.fileTracks.isNotEmpty()) {
+            prefs.setPlaylist(preset.fileTracks)
+            musicPlayer.setPlaylist(preset.fileTracks, autoPrepare = false)
+        }
+        if (preset.ytTracks.isNotEmpty()) {
+            prefs.setYouTubeTracks(preset.ytTracks)
+            syncYtState(autoPickFirst = true)
+            AudioState.ytRev++
+        }
+        setMusicSourceMode(preset.musicSourceMode)
+        toast("Loaded '${preset.name}' ✓ (title, photo, details & songs)")
+        val targetShape = ShapeMode.fromId(preset.shapeModeId, preset.shapeModeId == ShapeMode.TALL_9_16.id)
+        if (targetShape != preparedShape) {
+            prefs.shapeMode = targetShape
+            restartStudio()
+        } else {
+            refreshAllUi()
+            refreshMusicUi()
+        }
+    }
+
+    private fun updatePresetFromCurrent(existing: ClassPreset) {
+        val updated = existing.copy(
+            title = prefs.str("title").ifEmpty { existing.title },
+            description = prefs.str("desc"),
+            thumbUri = prefs.str("thumb"),
+            shapeModeId = preparedShape.id,
+            musicSourceMode = prefs.musicSourceMode,
+            fileTracks = prefs.getPlaylist(),
+            ytTracks = prefs.getYouTubeTracks(),
+            platforms = (0..2).filter { prefs.isPlatformOn(it) }.ifEmpty { listOf(0, 1, 2) }
+        )
+        val list = prefs.getClassPresets().map { if (it.id == existing.id) updated else it }
+        prefs.setClassPresets(list)
+        toast("Saved current title, description, thumbnail & songs into '${existing.name}' ✓")
+        refreshAllUi()
+    }
+
+    private fun saveNewPresetDialog() {
+        val nameInput = EditText(this).apply {
+            hint = "Preset name (e.g. Meditation, Zumba, Pranayama)"
+            setTextColor(Palette.CREAM)
+            setHintTextColor(Palette.MUTED)
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(4))
+            addView(StudioUi.label(this@MainActivity, "Saves your current Title, Description, Thumbnail, Platforms, Screen Shape, Saved Songs & YouTube Songs as a 1-tap preset.", 11f, Palette.MUTED))
+            addView(nameInput)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Create New Class Preset")
+            .setView(box)
+            .setPositiveButton("SAVE PRESET") { _, _ ->
+                val name = nameInput.text.toString().trim()
+                if (name.isEmpty()) { toast("Enter a preset name"); return@setPositiveButton }
+                val newPreset = ClassPreset(
+                    id = "p_${System.currentTimeMillis()}",
+                    name = name.take(22),
+                    title = prefs.str("title").ifEmpty { "$name • Live Class" },
+                    description = prefs.str("desc"),
+                    thumbUri = prefs.str("thumb"),
+                    shapeModeId = preparedShape.id,
+                    musicSourceMode = prefs.musicSourceMode,
+                    fileTracks = prefs.getPlaylist(),
+                    ytTracks = prefs.getYouTubeTracks(),
+                    platforms = (0..2).filter { prefs.isPlatformOn(it) }.ifEmpty { listOf(0, 1, 2) }
+                )
+                prefs.setClassPresets(prefs.getClassPresets() + newPreset)
+                prefs.activePresetId = newPreset.id
+                toast("Created preset '${newPreset.name}' ✓")
+                refreshAllUi()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun managePresetsDialog() {
+        val list = prefs.getClassPresets()
+        if (list.isEmpty()) { saveNewPresetDialog(); return }
+        val labels = list.map { p ->
+            "${p.name} (${p.fileTracks.size} saved • ${p.ytTracks.size} YT${if (p.thumbUri.isNotEmpty()) " • Photo ✓" else ""})"
+        }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Manage Class Presets")
+            .setItems(labels) { _, i ->
+                val p = list[i]
+                val opts = mutableListOf("Apply '${p.name}' Now", "Overwrite with Current Studio", "Rename")
+                if (p.fileTracks.isNotEmpty()) opts.add("Preview Songs (${p.fileTracks.size})")
+                opts.add("Delete '${p.name}'")
+                AlertDialog.Builder(this)
+                    .setTitle(p.name)
+                    .setMessage("Title: ${p.title.ifEmpty { "—" }}\nShape: ${ShapeMode.fromId(p.shapeModeId, false).shortLabel}\nThumbnail: ${if (p.thumbUri.isNotEmpty()) "Saved ✓" else "Not set yet"}\nSaved Songs: ${p.fileTracks.size} | YouTube Songs: ${p.ytTracks.size}")
+                    .setItems(opts.toTypedArray()) { _, act ->
+                        when (opts[act]) {
+                            "Apply '${p.name}' Now" -> applyClassPreset(p)
+                            "Overwrite with Current Studio" -> updatePresetFromCurrent(p)
+                            "Rename" -> askText("New name for ${p.name}", 0, p.name) { n ->
+                                if (n.isNotEmpty()) {
+                                    prefs.setClassPresets(prefs.getClassPresets().map { if (it.id == p.id) it.copy(name = n.take(22)) else it })
+                                    refreshAllUi()
+                                }
+                            }
+                            "Delete '${p.name}'" -> {
+                                prefs.setClassPresets(prefs.getClassPresets().filterNot { it.id == p.id })
+                                if (prefs.activePresetId == p.id) prefs.activePresetId = ""
+                                toast("Deleted '${p.name}'")
+                                refreshAllUi()
+                            }
+                            else -> previewPresetSongsDialog(p)
+                        }
+                    }.setNegativeButton("Close", null).show()
+            }
+            .setPositiveButton("+ New Preset") { _, _ -> saveNewPresetDialog() }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun previewPresetSongsDialog(p: ClassPreset) {
+        val names = p.fileTracks.mapIndexed { idx, t ->
+            val playing = musicPlayer.previewingUri == t.uri
+            "${if (playing) "■ Stop: " else "▶ Preview: "}${idx + 1}. ${t.title}"
+        }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Preview '${p.name}' Songs (Private)")
+            .setItems(names) { _, i ->
+                musicPlayer.previewTrack(p.fileTracks[i].uri)
+            }
+            .setPositiveButton("Stop Preview") { _, _ -> musicPlayer.stopPreview() }
+            .setNegativeButton("Close", null)
+            .show()
     }
 
     private fun switchShape(mode: ShapeMode) {
@@ -1802,16 +2030,23 @@ class MainActivity : Activity() {
         playlistContainer.removeAllViews()
         tracks.forEachIndexed { idx, t ->
             val current = !ytMode && idx == AudioState.musicIndex && AudioState.musicPlaying
+            val previewing = musicPlayer.previewingUri == t.uri
             playlistContainer.addView(StudioUi.row(this).apply {
-                background = StudioUi.rounded(if (current) Palette.LIVE_BG else Palette.CARD_ALT, 10, if (current) Palette.LIVE else 0, if (current) 1 else 0, this@MainActivity)
-                setPadding(dp(10), dp(7), dp(8), dp(7))
+                background = StudioUi.rounded(if (current) Palette.LIVE_BG else Palette.CARD_ALT, 10, if (current) Palette.LIVE else if (previewing) Palette.INFO else 0, if (current || previewing) 1 else 0, this@MainActivity)
+                setPadding(dp(8), dp(6), dp(6), dp(6))
                 layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) }
+                addView(StudioUi.badge(this@MainActivity, if (previewing) "■" else "▶", if (previewing) 0xFFFFFFFF.toInt() else Palette.INFO, if (previewing) Palette.INFO else Palette.INFO_BG).apply {
+                    setPadding(dp(8), dp(4), dp(8), dp(4))
+                    layoutParams = LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(6) }
+                    setOnClickListener { musicPlayer.previewTrack(t.uri) }
+                })
                 addView(StudioUi.label(this@MainActivity, "${idx + 1}. ${t.title}", 12f, if (current) Palette.LIVE else Palette.CREAM, current).apply {
-                    setOnClickListener { setMusicSourceMode("files"); musicPlayer.playIndex(idx) }
+                    setOnClickListener { setMusicSourceMode("files"); musicPlayer.stopPreview(); musicPlayer.playIndex(idx) }
                 }, LinearLayout.LayoutParams(0, -2, 1f))
                 addView(StudioUi.label(this@MainActivity, "✕", 14f, Palette.MUTED, bold = true).apply {
-                    setPadding(dp(10), dp(2), dp(6), dp(2))
+                    setPadding(dp(8), dp(2), dp(6), dp(2))
                     setOnClickListener {
+                        if (musicPlayer.previewingUri == t.uri) musicPlayer.stopPreview()
                         val updated = tracks.toMutableList().apply { removeAt(idx) }
                         prefs.setPlaylist(updated); musicPlayer.setPlaylist(updated); refreshMusicUi()
                     }
@@ -1828,13 +2063,18 @@ class MainActivity : Activity() {
                 val current = ytMode && idx == AudioState.ytIndex && AudioState.ytPlaying
                 ytPlaylistContainer.addView(StudioUi.row(this).apply {
                     background = StudioUi.rounded(if (current) Palette.LIVE_BG else Palette.CARD_ALT, 10, if (current) Palette.LIVE else 0, if (current) 1 else 0, this@MainActivity)
-                    setPadding(dp(10), dp(7), dp(8), dp(7))
+                    setPadding(dp(8), dp(6), dp(6), dp(6))
                     layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) }
+                    addView(StudioUi.badge(this@MainActivity, "Test", Palette.INFO, Palette.INFO_BG).apply {
+                        textSize = 10f; setPadding(dp(7), dp(3), dp(7), dp(3))
+                        layoutParams = LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(6) }
+                        setOnClickListener { runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(t.url))) } }
+                    })
                     addView(StudioUi.label(this@MainActivity, "${idx + 1}. ${if (t.isPlaylist) "☰ " else "▶ "}${t.title}", 12f, if (current) Palette.LIVE else Palette.CREAM, current).apply {
                         setOnClickListener { playYtIndex(idx) }
                     }, LinearLayout.LayoutParams(0, -2, 1f))
                     addView(StudioUi.label(this@MainActivity, "✕", 14f, Palette.MUTED, bold = true).apply {
-                        setPadding(dp(10), dp(2), dp(6), dp(2))
+                        setPadding(dp(8), dp(2), dp(6), dp(2))
                         setOnClickListener {
                             val updated = ytList.toMutableList().apply { removeAt(idx) }
                             prefs.setYouTubeTracks(updated); syncYtState(autoPickFirst = true); AudioState.ytRev++; refreshMusicUi()
@@ -2320,7 +2560,7 @@ class MainActivity : Activity() {
     }
 
     private fun startStreamingNow() {
-        demo(-1); introRestarted = false; audioAlertShown = false
+        demo(-1); musicPlayer.stopPreview(); introRestarted = false; audioAlertShown = false
         liveSinceMs = SystemClock.elapsedRealtime()
         phase = "intro"
         if (::aiCoach.isInitialized) aiCoach.updateBadge()
@@ -2858,11 +3098,83 @@ class MainActivity : Activity() {
     }
 
     private fun demo(kind: Int) {
-        demoBox.removeAllViews(); demoBox.visibility = if (kind < 0) View.GONE else View.VISIBLE
+        demoBox.removeAllViews()
+        demoBox.visibility = if (kind < 0) View.GONE else View.VISIBLE
         if (kind < 0) return
-        val top = listOf("● LIVE  YouTube", "Your Page ● LIVE  Facebook", "◯ @studio LIVE  Instagram")[kind]
-        demoBox.addView(StudioUi.label(this, "$top (Demo — tap to close)", 12f, 0xFFFFFFFF.toInt()).apply { setBackgroundColor(0xAA000000.toInt()); setPadding(dp(12), dp(8), dp(12), dp(8)) })
-        demoBox.addView(View(this), LinearLayout.LayoutParams(-1, 0, 1f))
+
+        val pName = listOf("YouTube Live Preview", "Facebook Live Preview", "Instagram Live Preview")[kind]
+        val pColor = listOf(Palette.YT, Palette.FB, Palette.IG)[kind]
+        val title = prefs.sharedTitle(kind).ifEmpty { prefs.studioName }
+        val thumbUri = prefs.sharedThumb(kind)
+        val descPreview = prefs.str("desc").take(60)
+
+        // Top viewer chrome
+        demoBox.addView(StudioUi.row(this).apply {
+            setBackgroundColor(0xB8000000.toInt())
+            setPadding(dp(10), dp(6), dp(8), dp(6))
+            addView(StudioUi.badge(this@MainActivity, "● LIVE", 0xFFFFFFFF.toInt(), pColor).apply {
+                textSize = 10f; setPadding(dp(8), dp(3), dp(8), dp(3))
+            })
+            addView(StudioUi.label(
+                this@MainActivity,
+                when (kind) {
+                    0 -> "  ${prefs.studioName}  •  👁 124"
+                    1 -> "  ${prefs.str("fbPageName").ifEmpty { prefs.studioName }}  •  👁 92"
+                    else -> "  @${prefs.str("igUsername").ifEmpty { "your_instagram" }}  •  👁 86"
+                },
+                11f, 0xFFFFFFFF.toInt(), bold = true
+            ), LinearLayout.LayoutParams(0, -2, 1f))
+            addView(StudioUi.badge(this@MainActivity, "✕ Close", 0xFFFFFFFF.toInt(), 0x55FFFFFF).apply {
+                textSize = 10f; setPadding(dp(8), dp(3), dp(8), dp(3))
+                setOnClickListener { demo(-1) }
+            })
+        })
+
+        // Middle transparent area showing real framing / crop guidance
+        val middle = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
+        }
+        if (kind == 2 && preparedShape == ShapeMode.WIDE_16_9) {
+            middle.addView(StudioUi.label(this, "⚠ Sides will be cropped on Instagram!\nSwitch Screen Shape to 'Wide in Tall' or 'Shorts 9:16'", 12f, 0xFFFFFFFF.toInt(), bold = true).apply {
+                gravity = Gravity.CENTER
+                background = StudioUi.rounded(0xCCDC2626.toInt(), 12, 0xFFFFFFFF.toInt(), 1, this@MainActivity)
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+            })
+        } else {
+            middle.addView(StudioUi.label(this, "$pName • ${preparedShape.label}", 10f, 0xCCFFF8E1.toInt(), bold = true).apply {
+                background = StudioUi.rounded(0x66000000, 10, 0, 0, this@MainActivity)
+                setPadding(dp(8), dp(3), dp(8), dp(3))
+            })
+        }
+        demoBox.addView(middle)
+
+        // Bottom realistic viewer overlay (title, optional thumbnail badge, sample chat/reactions)
+        demoBox.addView(StudioUi.row(this).apply {
+            setBackgroundColor(0xC40E0D11.toInt())
+            setPadding(dp(10), dp(7), dp(10), dp(7))
+            if (thumbUri.isNotEmpty()) {
+                runCatching {
+                    addView(ImageView(this@MainActivity).apply {
+                        scaleType = ImageView.ScaleType.CENTER_CROP
+                        setImageURI(Uri.parse(thumbUri))
+                        layoutParams = LinearLayout.LayoutParams(dp(56), dp(34)).apply { rightMargin = dp(8) }
+                    })
+                }
+            }
+            addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                addView(StudioUi.label(this@MainActivity, title, 12f, 0xFFFFFFFF.toInt(), bold = true).apply { maxLines = 1 })
+                val sampleLine = when (kind) {
+                    0 -> if (descPreview.isNotEmpty()) descPreview else "💬 Priya: Namaste! Voice & music are super clear!"
+                    1 -> "👍 ❤️ 👏  💬 Anita: Ready for class!"
+                    else -> "💬 Comment…  ❤  ↗  (Safe zone check)"
+                }
+                addView(StudioUi.label(this@MainActivity, sampleLine, 10f, 0xDDD4AF37.toInt()).apply { maxLines = 1 })
+            })
+        })
         demoBox.setOnClickListener { demo(-1) }
     }
 

@@ -138,6 +138,20 @@ enum class QualityPreset(val id: String, val label: String, val width: Int, val 
 
 data class PlaylistTrack(val uri: String, val title: String)
 
+/** Saved 1-tap studio preset grouping title, description, thumbnail, shape, platforms & songs. */
+data class ClassPreset(
+    val id: String,
+    val name: String,
+    val title: String,
+    val description: String,
+    val thumbUri: String = "",
+    val shapeModeId: String = ShapeMode.WIDE_IN_TALL.id,
+    val musicSourceMode: String = "files",
+    val fileTracks: List<PlaylistTrack> = emptyList(),
+    val ytTracks: List<YouTubeTrack> = emptyList(),
+    val platforms: List<Int> = listOf(0, 1, 2)
+)
+
 data class YouTubeTrack(
     val id: String,          // 11-char video ID or playlist ID
     val title: String,
@@ -414,5 +428,116 @@ class Prefs(context: Context) {
             arr.put(JSONObject().put("id", t.id).put("title", t.title).put("url", t.url).put("pl", t.isPlaylist))
         }
         putStr("ytTracks", arr.toString())
+    }
+
+    var activePresetId: String
+        get() = str("activePresetId")
+        set(v) = putStr("activePresetId", v)
+
+    fun getClassPresets(): List<ClassPreset> {
+        val raw = str("classPresets")
+        if (raw.isEmpty()) {
+            // Friendly starter presets ready to customize with your own thumbnail & songs!
+            val defaults = listOf(
+                ClassPreset(
+                    id = "meditation",
+                    name = "Meditation",
+                    title = "Morning Guided Meditation • Peace & Breath",
+                    description = "Join Atmik Yoga & Fitness for a calm guided meditation and breathing session. Find a quiet spot, sit comfortably, and breathe deeply.",
+                    shapeModeId = ShapeMode.WIDE_IN_TALL.id,
+                    platforms = listOf(0, 1, 2)
+                ),
+                ClassPreset(
+                    id = "zumba",
+                    name = "Zumba",
+                    title = "Live Zumba Fitness Party • Full Energy",
+                    description = "High-energy live Zumba dance workout with Atmik Yoga & Fitness! Grab water, clear space, and move to the rhythm.",
+                    shapeModeId = ShapeMode.WIDE_IN_TALL.id,
+                    platforms = listOf(0, 1, 2)
+                ),
+                ClassPreset(
+                    id = "yoga",
+                    name = "Yoga Flow",
+                    title = "Atmik Yoga Flow • Live Class",
+                    description = "Welcome to Atmik Yoga & Fitness live session. Unroll your mat, listen to your body, and enjoy your practice.",
+                    shapeModeId = ShapeMode.WIDE_IN_TALL.id,
+                    platforms = listOf(0, 1, 2)
+                )
+            )
+            setClassPresets(defaults)
+            return defaults
+        }
+        val list = mutableListOf<ClassPreset>()
+        runCatching {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val fList = mutableListOf<PlaylistTrack>()
+                o.optJSONArray("files")?.let { fa ->
+                    for (j in 0 until fa.length()) {
+                        val fo = fa.getJSONObject(j)
+                        val u = fo.optString("uri")
+                        if (u.isNotEmpty()) fList.add(PlaylistTrack(u, fo.optString("title", "Song ${j + 1}")))
+                    }
+                }
+                val yList = mutableListOf<YouTubeTrack>()
+                o.optJSONArray("yt")?.let { ya ->
+                    for (j in 0 until ya.length()) {
+                        val yo = ya.getJSONObject(j)
+                        val id = yo.optString("id")
+                        val url = yo.optString("url")
+                        if (id.isNotEmpty() && url.isNotEmpty()) {
+                            yList.add(YouTubeTrack(id, yo.optString("title", "YouTube ${j + 1}"), url, yo.optBoolean("pl", false)))
+                        }
+                    }
+                }
+                val pList = mutableListOf<Int>()
+                o.optJSONArray("platforms")?.let { pa ->
+                    for (j in 0 until pa.length()) pList.add(pa.getInt(j))
+                }
+                list.add(
+                    ClassPreset(
+                        id = o.getString("id"),
+                        name = o.optString("name", "Preset ${i + 1}"),
+                        title = o.optString("title", ""),
+                        description = o.optString("desc", ""),
+                        thumbUri = o.optString("thumb", ""),
+                        shapeModeId = o.optString("shape", ShapeMode.WIDE_IN_TALL.id),
+                        musicSourceMode = o.optString("src", "files"),
+                        fileTracks = fList,
+                        ytTracks = yList,
+                        platforms = if (pList.isEmpty()) listOf(0, 1, 2) else pList
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    fun setClassPresets(presets: List<ClassPreset>) {
+        val arr = JSONArray()
+        presets.forEach { p ->
+            val fa = JSONArray().apply {
+                p.fileTracks.forEach { t -> put(JSONObject().put("uri", t.uri).put("title", t.title)) }
+            }
+            val ya = JSONArray().apply {
+                p.ytTracks.forEach { t -> put(JSONObject().put("id", t.id).put("title", t.title).put("url", t.url).put("pl", t.isPlaylist)) }
+            }
+            val pa = JSONArray().apply { p.platforms.forEach { put(it) } }
+            arr.put(
+                JSONObject()
+                    .put("id", p.id)
+                    .put("name", p.name)
+                    .put("title", p.title)
+                    .put("desc", p.description)
+                    .put("thumb", p.thumbUri)
+                    .put("shape", p.shapeModeId)
+                    .put("src", p.musicSourceMode)
+                    .put("files", fa)
+                    .put("yt", ya)
+                    .put("platforms", pa)
+            )
+        }
+        putStr("classPresets", arr.toString())
     }
 }

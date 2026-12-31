@@ -33,7 +33,7 @@ jobs:
           cp app/build/outputs/apk/debug/app-debug.apk MyLive.apk
           cp jbl/build/outputs/apk/debug/jbl-debug.apk MyLive-JBL.apk
           VER=$((GITHUB_RUN_NUMBER+1))
-          NOTES="My Live 3.4.$GITHUB_RUN_NUMBER — Added live JBL QR code + auto-discovery UDP beacon, dedicated downloadable MyLive-JBL.apk companion app for the upstairs JBL Android phone (auto-connects, foreground background playback, YouTube IFrame + Saved Songs sync), flexible dual music library (Saved MP3/M4A files + official YouTube Links/Playlists), and smarter Live AI with 9 auto-checks, 1-tap Auto-Fix, voice speed picker, and live broadcast health monitoring."
+          NOTES="My Live 3.5.$GITHUB_RUN_NUMBER — Added 1-tap Class Presets (Meditation, Zumba, Yoga Flow + custom presets saving title, description, thumbnail, screen shape, platforms, and Saved + YouTube songs), per-platform thumbnail/title customization, private tablet Song Preview button (never bleeds into live), and realistic full-screen YouTube, Facebook & Instagram viewer previews right over the live camera (with Instagram crop warning!)."
           if gh release view "v$VER" >/dev/null 2>&1; then
             gh release upload "v$VER" MyLive.apk MyLive-JBL.apk --clobber
           else

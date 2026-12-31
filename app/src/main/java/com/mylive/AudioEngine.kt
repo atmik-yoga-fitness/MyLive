@@ -158,6 +158,9 @@ class BufferAudioSink(private val ring: StereoPcmRingBuffer) : TeeAudioProcessor
 class MusicPlayer(private val context: Context, private val onStateChanged: () -> Unit) {
     private val main = Handler(Looper.getMainLooper())
     private var player: ExoPlayer? = null
+    private var previewPlayer: ExoPlayer? = null
+    @Volatile var previewingUri: String = ""
+        private set
     private var tracks: List<PlaylistTrack> = emptyList()
     private var fadeRunnable: Runnable? = null
     private var duckedForMedia = false
@@ -368,10 +371,52 @@ class MusicPlayer(private val context: Context, private val onStateChanged: () -
     fun release() = runMain {
         fadeRunnable?.let { main.removeCallbacks(it) }
         fadeRunnable = null
+        stopPreview()
         player?.release()
         player = null
         AudioState.musicBuffer.clear()
         AudioState.musicPlaying = false
+    }
+
+    /** Private local song preview on the tablet speaker — NEVER enters the live broadcast stream! */
+    fun previewTrack(uriStr: String) = runMain {
+        if (previewingUri == uriStr && previewPlayer?.isPlaying == true) {
+            stopPreview(); return@runMain
+        }
+        stopPreview()
+        val attrs = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .build()
+        val pp = ExoPlayer.Builder(context)
+            .setAudioAttributes(attrs, false)
+            .build()
+        pp.volume = 0.85f
+        pp.setMediaItem(MediaItem.fromUri(Uri.parse(uriStr)))
+        pp.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_ENDED) stopPreview()
+            }
+            override fun onPlayerError(error: PlaybackException) {
+                AppLog.w("MusicPreview", "Unreadable preview: ${error.message}")
+                stopPreview()
+            }
+        })
+        pp.prepare()
+        pp.play()
+        previewPlayer = pp
+        previewingUri = uriStr
+        onStateChanged()
+    }
+
+    fun stopPreview() = runMain {
+        previewPlayer?.stop()
+        previewPlayer?.release()
+        previewPlayer = null
+        if (previewingUri.isNotEmpty()) {
+            previewingUri = ""
+            onStateChanged()
+        }
     }
 }
 
