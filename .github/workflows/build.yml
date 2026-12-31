@@ -22,11 +22,11 @@ jobs:
           gradle --no-daemon assembleDebug
           cp app/build/outputs/apk/debug/app-debug.apk MyLive.apk
           VER=$((GITHUB_RUN_NUMBER+1))
-          NOTES="My Live 3.0.$GITHUB_RUN_NUMBER — Bright sunlit easy-to-understand UI designed for Host (tablet downstairs) + Teacher (iPhone + AirPods upstairs) + JBL Android phone, true Wide-in-Tall (16:9 inside 9:16 for Instagram/YT/FB!) plus Tall 9:16 Shorts/Reels mode, built-in draggable Floating AI Coach with real-time step-by-step guidance & Hinglish/English chat, simplified Sound controls, and black-screen-free background streaming."
+          NOTES="My Live 3.1.$GITHUB_RUN_NUMBER — Upgraded circular floating AI assistant named 'Live' with glowing pulsing orb, automatic real-time studio analysis & auto-ticking checkmarks (zero manual checkboxes), natural humanistic voice guidance (TextToSpeech + voice picker + speech input), and non-blocking Side-by-Side Walkthrough mode so you can tap the real app while Live speaks each step!"
           if gh release view "v$VER" >/dev/null 2>&1; then
             gh release upload "v$VER" MyLive.apk --clobber
           else
-            gh release create "v$VER" MyLive.apk --title "My Live $VER (v3.0.$GITHUB_RUN_NUMBER)" --notes "$NOTES"
+            gh release create "v$VER" MyLive.apk --title "My Live $VER (v3.1.$GITHUB_RUN_NUMBER)" --notes "$NOTES"
           fi
         env:
           KEYSTORE: ${{ secrets.KEYSTORE }}

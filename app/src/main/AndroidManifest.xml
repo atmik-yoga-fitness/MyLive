@@ -14,6 +14,16 @@
   <uses-feature android:name="android.hardware.camera" android:required="false" />
   <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
+  <!-- Android 11–15 package visibility for Live AI natural voice (TTS) and voice questions -->
+  <queries>
+    <intent>
+      <action android:name="android.intent.action.TTS_SERVICE" />
+    </intent>
+    <intent>
+      <action android:name="android.speech.RecognitionService" />
+    </intent>
+  </queries>
+
   <application
     android:icon="@drawable/icon"
     android:label="My Live"

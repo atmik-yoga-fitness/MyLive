@@ -22,6 +22,7 @@ import android.os.SystemClock
 import android.provider.CalendarContract
 import android.provider.OpenableColumns
 import android.provider.Settings
+import android.speech.RecognizerIntent
 import android.text.InputType
 import android.text.method.PasswordTransformationMethod
 import android.view.Gravity
@@ -81,6 +82,7 @@ class MainActivity : Activity() {
         private const val REQ_THUMB_FB = 22
         private const val REQ_THUMB_IG = 23
         private const val REQ_YT_AUTH = 30
+        private const val REQ_AI_SPEECH = 40
         private const val YT_SCOPE = "https://www.googleapis.com/auth/youtube"
     }
 
@@ -314,8 +316,8 @@ class MainActivity : Activity() {
     override fun onBackPressed() = handleBackPress()
 
     private fun handleBackPress() {
-        if (::aiCoach.isInitialized && aiCoach.panel.visibility == View.VISIBLE) {
-            aiCoach.panel.visibility = View.GONE; return
+        if (::aiCoach.isInitialized && aiCoach.isOpen()) {
+            aiCoach.closeAllPanels(); return
         }
         if (::exitSummaryOverlay.isInitialized && exitSummaryOverlay.visibility == View.VISIBLE) {
             exitSummaryOverlay.visibility = View.GONE; return
@@ -449,9 +451,10 @@ class MainActivity : Activity() {
             addView(exitSummaryOverlay, FrameLayout.LayoutParams(-1, -1))
         }
 
-        // Attach draggable Floating AI Studio Guide right on top of everything!
+        // Attach draggable circular "Live" AI orb & side-by-side voice walkthrough!
         aiCoach = FloatingAiCoach(
             context = this,
+            prefs = prefs,
             getSnapshot = { buildCoachSnapshot() },
             onJumpTab = { selectTab(it) },
             onFixShape = { switchShape(it) },
@@ -459,7 +462,8 @@ class MainActivity : Activity() {
                 applyCameraSource()
                 reattachPreview(previewSurface.holder)
                 toast("Camera refreshed!")
-            }
+            },
+            onStartVoiceInput = { startAiVoiceInput() }
         )
         aiCoach.attachTo(outer)
 
@@ -480,6 +484,7 @@ class MainActivity : Activity() {
     }
 
     private fun buildCoachSnapshot() = CoachSnapshot(
+        studioName = prefs.studioName,
         phase = phase,
         ytReady = prefs.isYouTubeAutoReady() || prefs.streamKey(0).isNotEmpty(),
         fbReady = prefs.isFacebookAutoReady() || prefs.streamKey(1).isNotEmpty(),
@@ -496,8 +501,18 @@ class MainActivity : Activity() {
         musicPlaying = AudioState.musicPlaying,
         shapeMode = preparedShape,
         audioMode = prefs.audioMode,
-        titleSet = prefs.str("title").isNotEmpty()
+        titleSet = prefs.str("title").isNotEmpty(),
+        tabletMicOff = AudioState.micVol <= 0.01f
     )
+
+    private fun startAiVoiceInput() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Ask Live anything…")
+        }
+        runCatching { startActivityForResult(intent, REQ_AI_SPEECH) }
+            .onFailure { toast("Voice typing not available on this tablet — type your question below!") }
+    }
 
     private fun buildTopBar(): LinearLayout {
         phonePill = StudioUi.badge(this, "iPhone —", Palette.WARN, Palette.WARN_BG).apply {
@@ -1112,7 +1127,7 @@ class MainActivity : Activity() {
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         col.addView(StudioUi.sectionTitle(this, "Help & AI Guide"))
         val helpCard = StudioUi.card(this)
-        helpCard.addView(StudioUi.button(this, "Open AI Studio Guide (Step by Step)", primary = true, heightDp = 42) { aiCoach.open() })
+        helpCard.addView(StudioUi.button(this, "Open Live AI Assistant (Voice Guide)", primary = true, heightDp = 42) { aiCoach.openFullPanel() })
         helpCard.addView(StudioUi.button(this, "Check for App Update (v${BuildConfig.VERSION_NAME})", heightDp = 38) { checkForUpdate() })
         col.addView(helpCard)
 
@@ -1425,12 +1440,13 @@ class MainActivity : Activity() {
         }
         AlertDialog.Builder(this).setTitle("Ready to Go Live?").setMessage(msg)
             .setPositiveButton("GO LIVE NOW") { _, _ -> if (phase == "idle") { active = chosen; prepareAndStart() } }
-            .setNeutralButton("Ask AI Guide") { _, _ -> aiCoach.open() }
+            .setNeutralButton("Ask Live AI") { _, _ -> aiCoach.openFullPanel() }
             .setNegativeButton("Cancel", null).show()
     }
 
     private fun prepareAndStart() {
         phase = "preparing"
+        if (::aiCoach.isInitialized) aiCoach.announce("Starting your live session now. Getting your platforms ready.")
         fbTargetUrl = null; igTargetUrl = null
         apiStates.fill(""); connStates.fill("off"); viewers.fill(0); bitrates.fill(0L)
         refreshAllUi()
@@ -1505,6 +1521,7 @@ class MainActivity : Activity() {
         demo(-1); introRestarted = false; audioAlertShown = false
         liveSinceMs = SystemClock.elapsedRealtime()
         phase = "intro"
+        if (::aiCoach.isInitialized) aiCoach.updateBadge()
         LiveService.start(this, "Starting broadcast…")
 
         if (!playIntroOrOutro(isOutro = false, autoAdvance = true)) {
@@ -1594,7 +1611,11 @@ class MainActivity : Activity() {
         fun finalizeUi() {
             main.post {
                 if (remaining.get() > 0 || !rtmpStopped) return@post
-                if (!skipApiNote) showExitSummary(LiveEndReport(sessionSecs, synchronized(reportResults) { reportResults.sortedBy { it.first.index } }, recPath))
+                if (::aiCoach.isInitialized) aiCoach.updateBadge()
+                if (!skipApiNote) {
+                    if (::aiCoach.isInitialized) aiCoach.announce("Your class is complete. All platforms have stopped cleanly. Namaste!")
+                    showExitSummary(LiveEndReport(sessionSecs, synchronized(reportResults) { reportResults.sortedBy { it.first.index } }, recPath))
+                }
             }
         }
 
@@ -2052,6 +2073,13 @@ class MainActivity : Activity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_AI_SPEECH) {
+            if (resultCode == RESULT_OK && data != null) {
+                val spoken = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull().orEmpty()
+                if (spoken.isNotBlank() && ::aiCoach.isInitialized) aiCoach.handleVoiceInput(spoken)
+            }
+            return
+        }
         if (requestCode == REQ_YT_AUTH) {
             val cb = ytTokenAction; ytTokenAction = null
             if (resultCode != RESULT_OK || data == null) { cb?.invoke(null); return }
@@ -2148,6 +2176,7 @@ class MainActivity : Activity() {
         jblServer?.stop(); jblServer = null
         if (Build.VERSION.SDK_INT >= 33) (backCallback as? OnBackInvokedCallback)?.let { runCatching { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) } }
         if (::musicPlayer.isInitialized) musicPlayer.release()
+        if (::aiCoach.isInitialized) aiCoach.release()
         if (streamReady) runCatching { if (isRecordingLocal) stream.stopRecord(); stream.release() }
         if (phase == "idle") LiveService.stop(this)
         super.onDestroy()
