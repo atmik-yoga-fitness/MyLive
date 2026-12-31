@@ -276,7 +276,7 @@ class FaceLockController(
 
     // ─── Modes ───
 
-    fun startVerify(attemptsLeft: Int) {
+    fun startVerify() {
         closed = false
         mode = FaceLockMode.VERIFY
         cachedProfiles = FaceSecurity.listProfiles(context)
@@ -298,7 +298,7 @@ class FaceLockController(
         titleText.text = "Look at the Front Camera"
         guideText.text = "Center your face inside the oval"
         guideText.setTextColor(Palette.GOLD_DARK)
-        subText.text = "Liveness + identity check active • Attempts left: $attemptsLeft / ${PinSecurity.MAX_ATTEMPTS_PER_CYCLE}"
+        subText.text = "Live anti-spoof check active • No lockout timer on face scan."
         ovalOverlay.ringColor = Palette.GOLD
         ovalOverlay.progress = 0.08f
         ovalOverlay.invalidate()

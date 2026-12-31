@@ -11,7 +11,7 @@ android {
     minSdk = 26
     targetSdk = 35
     versionCode = ghRun + 1
-    versionName = "3.5.$ghRun"
+    versionName = "3.6.$ghRun"
   }
 
   signingConfigs {

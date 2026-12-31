@@ -33,6 +33,10 @@ import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
+import android.webkit.WebChromeClient
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
@@ -734,8 +738,8 @@ class MainActivity : Activity() {
         refreshPinGateUi("Checking…", Palette.MUTED)
         val hasFaces = FaceSecurity.enrolledCount(this) > 0
         Thread {
-            // Do NOT clear strikes/lock stage until BOTH PIN and Face Lock succeed!
-            val res = PinSecurity.verifyPin(this, prefs, entered, resetLockoutOnSuccess = !hasFaces)
+            // Lockout (30m -> 40m -> 50m -> 60m) applies ONLY to the PIN password — never Face Lock!
+            val res = PinSecurity.verifyPin(this, prefs, entered, resetLockoutOnSuccess = true)
             main.post {
                 if (isDestroyed || isFinishing) return@post
                 pinChecking = false
@@ -798,28 +802,26 @@ class MainActivity : Activity() {
                 }
             },
             onVerifyFailed = { reason ->
-                val res = PinSecurity.recordFailedAttempt(this, prefs)
-                when (res) {
-                    is PinCheckResult.LockedOut -> {
-                        toast("3 wrong tries reached! Locked for ${res.lockMinutes} minutes.")
-                        faceLockController?.close(); faceLockController = null
-                        faceGateActive = false; faceManageModeActive = false
-                        unlocked = false
-                        startGate()
-                    }
-                    is PinCheckResult.Wrong -> {
-                        toast("$reason (${res.attemptsLeft} ${if (res.attemptsLeft == 1) "try" else "tries"} left)")
-                        if (managingFromStudio) {
-                            closeFaceGateAndOpenStudio()
-                        } else {
-                            main.postDelayed({
-                                if (faceGateActive && !isDestroyed && !isFinishing) {
-                                    controller?.startVerify(res.attemptsLeft)
-                                }
-                            }, 1300L)
+                // NO lockout timer on Face Lock — face lighting/angles can miss occasionally!
+                // Face Lock remains strictly mandatory: only a live matched face opens the studio.
+                if (managingFromStudio) {
+                    toast("$reason — try again in brighter light.")
+                    closeFaceGateAndOpenStudio()
+                } else {
+                    AlertDialog.Builder(this)
+                        .setTitle("Face Not Matched — Try Again")
+                        .setMessage("$reason\n\nDon't worry — Face Lock has NO lockout timer. Move into brighter light, hold steady, and scan again.")
+                        .setCancelable(false)
+                        .setPositiveButton("RETRY FACE SCAN") { _, _ ->
+                            if (faceGateActive && !isDestroyed && !isFinishing) controller?.startVerify()
                         }
-                    }
-                    is PinCheckResult.Success -> {}
+                        .setNegativeButton("Back to PIN") { _, _ ->
+                            faceLockController?.close(); faceLockController = null
+                            faceGateActive = false; faceManageModeActive = false
+                            unlocked = false
+                            startGate()
+                        }
+                        .show()
                 }
             },
             onSetupDone = {
@@ -834,7 +836,7 @@ class MainActivity : Activity() {
         faceLockController = controller
         setContentView(controller.root)
         if (verifyFirst) {
-            controller.startVerify(PinSecurity.attemptsLeft(prefs).coerceAtLeast(1))
+            controller.startVerify()
         } else {
             controller.showManageSetup(firstTime = firstTimeSetup)
         }
@@ -870,7 +872,7 @@ class MainActivity : Activity() {
             }, 200L)
         }
         if (PinSecurity.hasPin(prefs)) {
-            verifyCurrentPinThen("Enter current PIN to manage Face Lock", resetLockoutOnSuccess = false) { openManager() }
+            verifyCurrentPinThen("Enter current PIN to manage Face Lock", resetLockoutOnSuccess = true) { openManager() }
         } else {
             toast("Set a Studio PIN first to protect Face Lock.")
             changePinDialog()
@@ -1837,11 +1839,11 @@ class MainActivity : Activity() {
                 addView(StudioUi.button(this@MainActivity, "⏭", heightDp = 40) { ytNext() }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 0.8f) })
             })
             addView(StudioUi.row(this@MainActivity).apply {
-                addView(StudioUi.button(this@MainActivity, "+ Paste YouTube Link", heightDp = 38) {
-                    addYouTubeSongDialog()
+                addView(StudioUi.button(this@MainActivity, "Find on YouTube", primary = true, heightDp = 38) {
+                    openYouTubeSongPickerDialog()
                 }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1.3f).apply { rightMargin = dp(4) } })
-                addView(StudioUi.button(this@MainActivity, "Open YouTube", heightDp = 38) {
-                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://music.youtube.com"))) }
+                addView(StudioUi.button(this@MainActivity, "+ Paste Link", heightDp = 38) {
+                    addYouTubeSongDialog()
                 }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) })
             })
             addView(ytPlaylistContainer)
@@ -1979,6 +1981,146 @@ class MainActivity : Activity() {
         val list = prefs.getYouTubeTracks()
         if (list.isEmpty()) return
         playYtIndex((AudioState.ytIndex - 1 + list.size) % list.size)
+    }
+
+    private fun openYouTubeSongPickerDialog() {
+        var detectedTrack: YouTubeTrack? = null
+        var webViewRef: WebView? = null
+        var pollActive = true
+        val statusLabel = StudioUi.label(this, "Tap any song, video, or playlist on YouTube below:", 11f, Palette.MUTED)
+        val selectBtn = StudioUi.button(this, "Tap a YouTube Song First", heightDp = 42) {
+            val chosen = detectedTrack ?: return@button
+            val list = prefs.getYouTubeTracks().toMutableList().apply { add(chosen) }
+            prefs.setYouTubeTracks(list)
+            setMusicSourceMode("youtube")
+            AudioState.ytIndex = list.lastIndex
+            syncYtState()
+            AudioState.ytPlaying = true
+            AudioState.ytRev++
+            toast("Selected '${chosen.title}' ✓ Sent to JBL!")
+            refreshMusicUi()
+        }.apply {
+            isEnabled = false
+            alpha = 0.5f
+        }
+
+        val wv = WebView(this).apply {
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.mediaPlaybackRequiresUserGesture = true
+            settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+            webChromeClient = WebChromeClient()
+            webViewClient = object : WebViewClient() {
+                private fun inspect(view: WebView?, rawUrl: String?) {
+                    val u = rawUrl.orEmpty()
+                    val parsed = YouTubeTrack.parseUrl(u, "")
+                    if (parsed != null) {
+                        val rawTitle = view?.title.orEmpty()
+                            .replace(Regex("\\s*-\\s*YouTube.*$"), "")
+                            .trim()
+                        val finalTrack = parsed.copy(title = rawTitle.ifEmpty { parsed.title })
+                        detectedTrack = finalTrack
+                        statusLabel.text = "Ready to add: ${finalTrack.title}"
+                        statusLabel.setTextColor(Palette.LIVE)
+                        selectBtn.text = "✓ Select This Song for JBL"
+                        selectBtn.isEnabled = true
+                        selectBtn.alpha = 1f
+                        selectBtn.setTextColor(0xFFFFFFFF.toInt())
+                        selectBtn.background = StudioUi.gradient(intArrayOf(Palette.GOLD_LIGHT, Palette.GOLD, Palette.GOLD_DARK), 12, this@MainActivity)
+                    } else {
+                        detectedTrack = null
+                        statusLabel.text = "Tap any song, video, or playlist on YouTube below:"
+                        statusLabel.setTextColor(Palette.MUTED)
+                        selectBtn.text = "Tap a YouTube Song First"
+                        selectBtn.isEnabled = false
+                        selectBtn.alpha = 0.5f
+                        selectBtn.setTextColor(Palette.CREAM)
+                        selectBtn.background = StudioUi.rounded(Palette.CARD_ALT, 12, Palette.BORDER, 1, this@MainActivity)
+                    }
+                }
+                override fun onPageFinished(view: WebView?, url: String?) { inspect(view, url) }
+                override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) { inspect(view, url) }
+            }
+            loadUrl("https://m.youtube.com/results?search_query=relaxing+yoga+meditation+music")
+        }
+        webViewRef = wv
+
+        val quickChips = listOf(
+            "Meditation" to "https://m.youtube.com/results?search_query=calm+meditation+music+no+copyright",
+            "Zumba" to "https://m.youtube.com/results?search_query=zumba+fitness+dance+workout+songs",
+            "Flute / Om" to "https://m.youtube.com/results?search_query=indian+flute+om+chanting+yoga",
+            "Yoga Flow" to "https://m.youtube.com/results?search_query=morning+yoga+background+music"
+        )
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(8), dp(10), dp(6))
+            addView(StudioUi.row(this@MainActivity).apply {
+                setPadding(0, 0, 0, dp(4))
+                quickChips.forEachIndexed { idx, (label, url) ->
+                    addView(StudioUi.button(this@MainActivity, label, heightDp = 30) {
+                        wv.loadUrl(url)
+                    }.apply {
+                        textSize = 10f; setPadding(dp(3), dp(2), dp(3), dp(2))
+                        layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply {
+                            if (idx < quickChips.lastIndex) rightMargin = dp(3)
+                        }
+                    })
+                }
+            })
+            addView(wv, LinearLayout.LayoutParams(-1, (resources.displayMetrics.heightPixels * 0.56f).toInt().coerceIn(dp(260), dp(460))))
+            addView(statusLabel.apply { setPadding(dp(2), dp(6), dp(2), dp(2)) })
+            addView(selectBtn)
+        }
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Select Song from YouTube")
+            .setView(container)
+            .setNegativeButton("Close", null)
+            .create()
+
+        val oldClick = selectBtn
+        oldClick.setOnClickListener {
+            val chosen = detectedTrack ?: return@setOnClickListener
+            val list = prefs.getYouTubeTracks().toMutableList().apply { add(chosen) }
+            prefs.setYouTubeTracks(list)
+            setMusicSourceMode("youtube")
+            AudioState.ytIndex = list.lastIndex
+            syncYtState()
+            AudioState.ytPlaying = true
+            AudioState.ytRev++
+            toast("Added '${chosen.title}' ✓ Playing on JBL!")
+            refreshMusicUi()
+            dialog.dismiss()
+        }
+
+        val poller = object : Runnable {
+            override fun run() {
+                if (!pollActive) return
+                val curUrl = webViewRef?.url.orEmpty()
+                val parsed = YouTubeTrack.parseUrl(curUrl, "")
+                if (parsed != null) {
+                    val rawTitle = webViewRef?.title.orEmpty().replace(Regex("\\s*-\\s*YouTube.*$"), "").trim()
+                    val finalTrack = parsed.copy(title = rawTitle.ifEmpty { parsed.title })
+                    detectedTrack = finalTrack
+                    statusLabel.text = "Ready to add: ${finalTrack.title}"
+                    statusLabel.setTextColor(Palette.LIVE)
+                    selectBtn.text = "✓ Select This Song for JBL"
+                    selectBtn.isEnabled = true
+                    selectBtn.alpha = 1f
+                    selectBtn.setTextColor(0xFFFFFFFF.toInt())
+                    selectBtn.background = StudioUi.gradient(intArrayOf(Palette.GOLD_LIGHT, Palette.GOLD, Palette.GOLD_DARK), 12, this@MainActivity)
+                }
+                main.postDelayed(this, 700L)
+            }
+        }
+        dialog.setOnDismissListener {
+            pollActive = false
+            main.removeCallbacks(poller)
+            runCatching { wv.stopLoading(); wv.destroy() }
+            webViewRef = null
+        }
+        dialog.show()
+        main.postDelayed(poller, 900L)
     }
 
     private fun addYouTubeSongDialog() {
@@ -2198,7 +2340,7 @@ class MainActivity : Activity() {
             openFaceManagerFromMore()
         }
         secCard.addView(manageFacesBtn)
-        secCard.addView(StudioUi.label(this, "PIN + live Face Lock (${FaceSecurity.strictness(prefs).label}) • 3 wrong tries → 30m → 40m → 50m → 60m max.", 10f, Palette.MUTED).apply { setPadding(0, dp(2), 0, dp(4)) })
+        secCard.addView(StudioUi.label(this, "PIN lockout: 3 wrong PINs → 30m → 40m → 50m → 60m max. Face Lock (${FaceSecurity.strictness(prefs).label}) has NO lockout timer.", 10f, Palette.MUTED).apply { setPadding(0, dp(2), 0, dp(4)) })
         logTextView = StudioUi.label(this, AppLog.dump(), 10f, Palette.MUTED).apply { typeface = Typeface.MONOSPACE; maxLines = 8 }
         secCard.addView(ScrollView(this).apply { addView(logTextView); layoutParams = LinearLayout.LayoutParams(-1, dp(100)) })
         secCard.addView(StudioUi.row(this).apply {

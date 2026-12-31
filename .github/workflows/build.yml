@@ -33,11 +33,11 @@ jobs:
           cp app/build/outputs/apk/debug/app-debug.apk MyLive.apk
           cp jbl/build/outputs/apk/debug/jbl-debug.apk MyLive-JBL.apk
           VER=$((GITHUB_RUN_NUMBER+1))
-          NOTES="My Live 3.5.$GITHUB_RUN_NUMBER — Added 1-tap Class Presets (Meditation, Zumba, Yoga Flow + custom presets saving title, description, thumbnail, screen shape, platforms, and Saved + YouTube songs), per-platform thumbnail/title customization, private tablet Song Preview button (never bleeds into live), and realistic full-screen YouTube, Facebook & Instagram viewer previews right over the live camera (with Instagram crop warning!)."
+          NOTES="My Live 3.6.$GITHUB_RUN_NUMBER — Lockout timer (30m -> 40m -> 50m -> 60m max) now applies ONLY to wrong PIN passwords (never Face Lock!), while Face Lock remains strictly mandatory with instant retry. Added built-in 'Find on YouTube' in-app song browser (Meditation, Zumba, Flute/Om, Yoga Flow) to pick and send YouTube songs straight to your upstairs JBL phone in 1 tap."
           if gh release view "v$VER" >/dev/null 2>&1; then
             gh release upload "v$VER" MyLive.apk MyLive-JBL.apk --clobber
           else
-            gh release create "v$VER" MyLive.apk MyLive-JBL.apk --title "My Live $VER (v3.4.$GITHUB_RUN_NUMBER)" --notes "$NOTES"
+            gh release create "v$VER" MyLive.apk MyLive-JBL.apk --title "My Live $VER (v3.6.$GITHUB_RUN_NUMBER)" --notes "$NOTES"
           fi
         env:
           KEYSTORE: ${{ secrets.KEYSTORE }}
