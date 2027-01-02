@@ -8,7 +8,6 @@ import android.graphics.Rect
 import android.media.Image
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import org.tensorflow.lite.Interpreter
@@ -59,6 +58,11 @@ data class FaceQuality(
     val sharpness: Float
 )
 
+data class FaceSaveResult(
+    val ok: Boolean,
+    val error: String = ""
+)
+
 /**
  * Hardware-keystore encrypted storage & math helpers for multi-face recognition (max 3 people).
  * Stores ONLY 192-d mathematical embeddings encrypted with AES-256-GCM inside AndroidKeyStore —
@@ -71,12 +75,20 @@ object FaceSecurity {
     private const val STORE_FILE = "face_templates.enc"
     private const val KEY_ALIAS = "mylive_face_templates_v1"
     private const val PREF_STRICTNESS = "faceStrictness"
+    private const val PREF_CAM_ROT = "faceCamRotOverride"
 
     fun strictness(prefs: Prefs): FaceStrictness =
         FaceStrictness.fromId(prefs.str(PREF_STRICTNESS, FaceStrictness.STRICT.id))
 
     fun setStrictness(prefs: Prefs, value: FaceStrictness) {
         prefs.putStr(PREF_STRICTNESS, value.id)
+    }
+
+    /** Saved working camera rotation (-1 = auto from sensorOrientation + displayRotation). */
+    fun savedCameraRotation(prefs: Prefs): Int = prefs.int(PREF_CAM_ROT, -1)
+
+    fun saveCameraRotation(prefs: Prefs, rotDeg: Int) {
+        prefs.putInt(PREF_CAM_ROT, ((rotDeg % 360) + 360) % 360)
     }
 
     @Synchronized
@@ -116,13 +128,36 @@ object FaceSecurity {
     @Synchronized
     fun enrolledCount(context: Context): Int = listProfiles(context).size
 
+    /**
+     * Saves a new face profile OR replaces an existing one if `replaceId` is provided.
+     * Always returns an explicit error message on failure so nothing ever fails silently!
+     */
     @Synchronized
-    fun addProfile(context: Context, name: String, embeddings: List<FloatArray>): Boolean {
-        if (embeddings.isEmpty()) return false
+    fun addOrReplaceProfile(
+        context: Context,
+        name: String,
+        embeddings: List<FloatArray>,
+        replaceId: String? = null
+    ): FaceSaveResult {
+        if (embeddings.isEmpty()) return FaceSaveResult(false, "No face scans captured.")
         val cleanName = name.trim().ifEmpty { "Face" }.take(24)
         val current = listProfiles(context).toMutableList()
-        if (current.size >= MAX_FACES) return false
         val normalized = embeddings.map { l2Normalize(it) }
+
+        if (!replaceId.isNullOrEmpty()) {
+            val idx = current.indexOfFirst { it.id == replaceId }
+            if (idx >= 0) {
+                current[idx] = current[idx].copy(
+                    name = cleanName,
+                    embeddings = normalized,
+                    createdAt = System.currentTimeMillis()
+                )
+                return saveProfiles(context, current)
+            }
+        }
+        if (current.size >= MAX_FACES) {
+            return FaceSaveResult(false, "Maximum $MAX_FACES faces already saved. Remove or re-scan a slot.")
+        }
         current.add(
             FaceProfile(
                 id = UUID.randomUUID().toString(),
@@ -141,36 +176,41 @@ object FaceSecurity {
             val file = File(context.filesDir, STORE_FILE)
             !file.exists() || file.delete()
         } else {
-            saveProfiles(context, current)
+            saveProfiles(context, current).ok
         }
     }
 
-    private fun saveProfiles(context: Context, profiles: List<FaceProfile>): Boolean = runCatching {
-        val arr = JSONArray()
-        profiles.forEach { p ->
-            val embsJson = JSONArray()
-            p.embeddings.forEach { vec ->
-                val fArr = JSONArray()
-                vec.forEach { fArr.put(it.toDouble()) }
-                embsJson.put(fArr)
+    private fun saveProfiles(context: Context, profiles: List<FaceProfile>): FaceSaveResult {
+        return try {
+            val arr = JSONArray()
+            profiles.forEach { p ->
+                val embsJson = JSONArray()
+                p.embeddings.forEach { vec ->
+                    val fArr = JSONArray()
+                    vec.forEach { fArr.put(it.toDouble()) }
+                    embsJson.put(fArr)
+                }
+                arr.put(JSONObject().apply {
+                    put("id", p.id)
+                    put("name", p.name)
+                    put("at", p.createdAt)
+                    put("embs", embsJson)
+                })
             }
-            arr.put(JSONObject().apply {
-                put("id", p.id)
-                put("name", p.name)
-                put("at", p.createdAt)
-                put("embs", embsJson)
-            })
+            val encrypted = encryptBytes(arr.toString().toByteArray(Charsets.UTF_8))
+            val target = File(context.filesDir, STORE_FILE)
+            val tmp = File(context.filesDir, "$STORE_FILE.tmp")
+            tmp.writeBytes(encrypted)
+            if (!tmp.renameTo(target)) {
+                target.writeBytes(encrypted)
+                tmp.delete()
+            }
+            FaceSaveResult(true)
+        } catch (e: Exception) {
+            AppLog.e("Face", "Failed saving face store", e)
+            FaceSaveResult(false, e.message ?: e.javaClass.simpleName)
         }
-        val encrypted = encryptBytes(arr.toString().toByteArray(Charsets.UTF_8))
-        val target = File(context.filesDir, STORE_FILE)
-        val tmp = File(context.filesDir, "$STORE_FILE.tmp")
-        tmp.writeBytes(encrypted)
-        if (!tmp.renameTo(target)) {
-            target.writeBytes(encrypted)
-            tmp.delete()
-        }
-        true
-    }.onFailure { AppLog.e("Face", "Failed saving face store", it) }.getOrDefault(false)
+    }
 
     private fun getOrCreateKey(): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -312,9 +352,9 @@ object FaceSecurity {
         }
         val sharp = (sumGrad / count.coerceAtLeast(1)).toFloat()
         return when {
-            avg < 38f -> FaceQuality(false, "Too dark — move into brighter light.", avg, sharp)
-            avg > 235f -> FaceQuality(false, "Too bright / glare — avoid strong light behind face.", avg, sharp)
-            sharp < 5.5f -> FaceQuality(false, "Image too blurry — hold steady closer to camera.", avg, sharp)
+            avg < 28f -> FaceQuality(false, "Too dark — face a light source.", avg, sharp)
+            avg > 240f -> FaceQuality(false, "Too bright / glare — step away from bright backlight.", avg, sharp)
+            sharp < 4.2f -> FaceQuality(false, "Too blurry — hold still and move slightly closer.", avg, sharp)
             else -> FaceQuality(true, "Good", avg, sharp)
         }
     }
@@ -338,10 +378,11 @@ object FaceSecurity {
     }
 
     /**
-     * Stride-safe YUV_420_888 -> upright mirrored ARGB Bitmap (works reliably on MediaTek,
-     * Qualcomm, and Samsung cameras including Redmi Pad 2 landscape).
+     * Bounds-safe, stride-safe YUV_420_888 -> upright mirrored ARGB Bitmap!
+     * Uses buffer.duplicate() + index clamping so MediaTek / Qualcomm HALs never throw
+     * IndexOutOfBoundsException on the final UV byte.
      */
-    fun yuvToMirroredUprightBitmap(image: Image, sensorOrientation: Int, displayRotationDeg: Int): Bitmap {
+    fun yuvToMirroredUprightBitmap(image: Image, rotationDeg: Int): Bitmap {
         val srcW = image.width
         val srcH = image.height
         val step = if (max(srcW, srcH) > 720) 2 else 1
@@ -351,9 +392,12 @@ object FaceSecurity {
         val yPlane = image.planes[0]
         val uPlane = image.planes[1]
         val vPlane = image.planes[2]
-        val yBuf = yPlane.buffer
-        val uBuf = uPlane.buffer
-        val vBuf = vPlane.buffer
+        val yBuf = yPlane.buffer.duplicate()
+        val uBuf = uPlane.buffer.duplicate()
+        val vBuf = vPlane.buffer.duplicate()
+        val yLimit = (yBuf.limit() - 1).coerceAtLeast(0)
+        val uLimit = (uBuf.limit() - 1).coerceAtLeast(0)
+        val vLimit = (vBuf.limit() - 1).coerceAtLeast(0)
         val yRow = yPlane.rowStride
         val yPix = yPlane.pixelStride
         val uRow = uPlane.rowStride
@@ -372,9 +416,12 @@ object FaceSecurity {
             for (col in 0 until w) {
                 val sx = col * step
                 val cx = sx / 2
-                val yVal = (yBuf.get(yBase + sx * yPix).toInt() and 0xFF)
-                val uVal = (uBuf.get(uBase + cx * uPix).toInt() and 0xFF) - 128
-                val vVal = (vBuf.get(vBase + cx * vPix).toInt() and 0xFF) - 128
+                val yIdx = (yBase + sx * yPix).coerceIn(0, yLimit)
+                val uIdx = (uBase + cx * uPix).coerceIn(0, uLimit)
+                val vIdx = (vBase + cx * vPix).coerceIn(0, vLimit)
+                val yVal = yBuf.get(yIdx).toInt() and 0xFF
+                val uVal = (uBuf.get(uIdx).toInt() and 0xFF) - 128
+                val vVal = (vBuf.get(vIdx).toInt() and 0xFF) - 128
                 val r = (yVal + 1.370705f * vVal).toInt().coerceIn(0, 255)
                 val g = (yVal - 0.337633f * uVal - 0.698001f * vVal).toInt().coerceIn(0, 255)
                 val b = (yVal + 1.732446f * uVal).toInt().coerceIn(0, 255)
@@ -382,9 +429,9 @@ object FaceSecurity {
             }
         }
         val raw = Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
-        val rot = (sensorOrientation + displayRotationDeg) % 360
+        val rot = ((rotationDeg % 360) + 360) % 360
         val matrix = Matrix().apply {
-            postRotate(rot.toFloat())
+            if (rot != 0) postRotate(rot.toFloat())
             // Mirror horizontally so left/right on screen matches ML Kit yaw 1-to-1!
             postScale(-1f, 1f)
         }

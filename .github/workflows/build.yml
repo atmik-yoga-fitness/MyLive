@@ -33,11 +33,11 @@ jobs:
           cp app/build/outputs/apk/debug/app-debug.apk MyLive.apk
           cp jbl/build/outputs/apk/debug/jbl-debug.apk MyLive-JBL.apk
           VER=$((GITHUB_RUN_NUMBER+1))
-          NOTES="My Live 3.6.$GITHUB_RUN_NUMBER — Lockout timer (30m -> 40m -> 50m -> 60m max) now applies ONLY to wrong PIN passwords (never Face Lock!), while Face Lock remains strictly mandatory with instant retry. Added built-in 'Find on YouTube' in-app song browser (Meditation, Zumba, Flute/Om, Yoga Flow) to pick and send YouTube songs straight to your upstairs JBL phone in 1 tap."
+          NOTES="My Live 3.7.$GITHUB_RUN_NUMBER — Fixed Face Lock multi-face enrollment & landscape tablet reliability! Added automatic front-camera rotation calibration, bounds-safe YUV conversion (MediaTek/Redmi Pad 2 safe), effortless 2.5s auto-capture enrollment (no tricky pose hurdles), Re-scan button per face slot, explicit save error reporting, glasses-friendly blink fallback, and live match % readout during verification."
           if gh release view "v$VER" >/dev/null 2>&1; then
             gh release upload "v$VER" MyLive.apk MyLive-JBL.apk --clobber
           else
-            gh release create "v$VER" MyLive.apk MyLive-JBL.apk --title "My Live $VER (v3.6.$GITHUB_RUN_NUMBER)" --notes "$NOTES"
+            gh release create "v$VER" MyLive.apk MyLive-JBL.apk --title "My Live $VER (v3.7.$GITHUB_RUN_NUMBER)" --notes "$NOTES"
           fi
         env:
           KEYSTORE: ${{ secrets.KEYSTORE }}

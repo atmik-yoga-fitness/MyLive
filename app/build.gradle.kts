@@ -12,7 +12,7 @@ android {
     minSdk = 26
     targetSdk = 35
     versionCode = ghRun + 1
-    versionName = "3.6.$ghRun"
+    versionName = "3.7.$ghRun"
     buildConfigField("String", "REPO", "\"$ghRepo\"")
   }
 

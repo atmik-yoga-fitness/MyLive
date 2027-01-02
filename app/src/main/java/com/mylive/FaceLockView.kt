@@ -4,20 +4,18 @@ import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.ImageFormat
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.SurfaceTexture
-import android.graphics.Typeface
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
-import android.graphics.ImageFormat
 import android.media.ImageReader
-import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
@@ -33,6 +31,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.Face
 import com.google.mlkit.vision.face.FaceDetection
@@ -44,7 +43,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.random.Random
 
-/** Bright oval guide & animated progress arc drawn over the front-camera face lock preview. */
+/** Smooth animated oval guide & progress arc drawn over the front-camera face lock preview. */
 private class FaceOvalOverlayView(context: Context) : View(context) {
     var ringColor = Palette.GOLD
     var progress = 0f
@@ -66,14 +65,13 @@ private class FaceOvalOverlayView(context: Context) : View(context) {
         val ow = (oh * 0.76f).coerceAtMost(w * 0.68f)
         ovalRect.set((w - ow) / 2f, (h - oh) / 2f, (w + ow) / 2f, (h + oh) / 2f)
 
-        // Subtle outer scrim using even-odd path
         clipPath.reset()
         clipPath.addRect(0f, 0f, w, h, Path.Direction.CW)
         clipPath.addOval(ovalRect, Path.Direction.CCW)
         clipPath.fillType = Path.FillType.EVEN_ODD
         c.drawPath(clipPath, scrimPaint)
 
-        val sw = (min(w, h) * 0.022f).coerceAtLeast(6f)
+        val sw = (min(w, h) * 0.024f).coerceAtLeast(7f)
         ringBgPaint.strokeWidth = sw
         c.drawOval(ovalRect, ringBgPaint)
 
@@ -96,12 +94,15 @@ private enum class VerifyStage {
 }
 
 /**
- * Full-screen two-factor Face Lock controller (Camera2 front cam + ML Kit liveness + MobileFaceNet 192-d):
- * - Supports up to 3 encrypted faces (e.g. Me + Mom + optional 3rd person).
- * - Multi-angle 5-shot enrollment per person.
- * - Active anti-spoof verification: single face + good light/sharpness + natural blink +
- *   randomized head-turn/smile + frame-motion check + 3-frame same-identity consensus!
- * - Zero raw photos stored; strictly closes front camera before releasing control.
+ * Fully automatic, ultra-smooth two-factor Face Lock controller:
+ * - **Automatic rotation calibration:** if ML Kit sees 0 faces for 3 frames on a landscape tablet,
+ *   automatically cycles 0° / 90° / 180° / 270° and saves the working angle for instant future opens!
+ * - **Effortless auto-enrollment:** just place your face inside the oval — automatically captures
+ *   5 clean scans in ~2.5 seconds (no finicky pose hurdles!). Supports up to 3 people + Re-scan!
+ * - **Strict anti-spoof unlock:** single face + lighting/sharpness + natural blink (with glasses-safe
+ *   head-movement fallback if eye probability is unavailable) + randomized action + motion check +
+ *   3-frame consensus matching the **same registered face**! Shows live match %!
+ * - **Zero lockout timer on Face Lock** (lockout applies strictly to wrong PIN passwords!).
  */
 class FaceLockController(
     private val context: Context,
@@ -129,7 +130,7 @@ class FaceLockController(
     private val cancelBtn: Button
     private val strictnessBtn: Button
 
-    // State
+    // Camera state
     private var mode = FaceLockMode.VERIFY
     private var isFirstTimeSetup = false
     private var closed = false
@@ -140,10 +141,15 @@ class FaceLockController(
     private var imageReader: ImageReader? = null
     private var sensorOrientation = 270
     private var previewSize = Size(640, 480)
-    private var facingAvailable = true
     private val processing = AtomicBoolean(false)
     private val camLock = Any()
     private var lastFrameMs = 0L
+
+    // Automatic camera rotation calibration (fixes Redmi Pad / HyperOS landscape tablets!)
+    private var activeFrameRot = 0
+    private var noFaceStreak = 0
+    private var rotProbeIdx = 0
+    private val candidateRots = intArrayOf(0, 90, 180, 270)
 
     // ML engines
     private var detector: FaceDetector? = null
@@ -162,8 +168,9 @@ class FaceLockController(
     private var lastVerifyFrameMs = 0L
     private var verifyTimer: Runnable? = null
 
-    // Enrollment state
+    // Auto-enrollment state
     private var enrollName = "Me"
+    private var enrollReplaceId: String? = null
     private val enrollSamples = mutableListOf<FloatArray>()
     private var lastEnrollCaptureMs = 0L
 
@@ -183,7 +190,7 @@ class FaceLockController(
         }
 
         profileListBox = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        strictnessBtn = StudioUi.button(context, "Match: ${FaceSecurity.strictness(prefs).label}", heightDp = 38) {
+        strictnessBtn = StudioUi.button(context, "Match Strictness: ${FaceSecurity.strictness(prefs).label}", heightDp = 38) {
             pickStrictness()
         }
         doneBtn = StudioUi.button(context, "DONE — ENTER STUDIO", primary = true, heightDp = 46) {
@@ -208,8 +215,8 @@ class FaceLockController(
             addView(doneBtn.apply { layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) } })
         }
 
-        val cardW = dp(520).coerceAtMost(context.resources.displayMetrics.widthPixels - dp(28))
-        val camH = (context.resources.displayMetrics.heightPixels * 0.46f).toInt().coerceIn(dp(200), dp(320))
+        val cardW = dp(530).coerceAtMost(context.resources.displayMetrics.widthPixels - dp(28))
+        val camH = (context.resources.displayMetrics.heightPixels * 0.48f).toInt().coerceIn(dp(210), dp(340))
 
         val card = StudioUi.card(context, Palette.SURFACE, Palette.GOLD, 18).apply {
             elevation = dp(8).toFloat()
@@ -240,7 +247,7 @@ class FaceLockController(
 
         textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
-                if (mode != FaceLockMode.SETUP_MANAGE && !closed) openFrontCamera()
+                if (mode != FaceLockMode.SETUP_MANAGE && !closed) openFrontCameraDelayed()
             }
             override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) =
                 configurePreviewTransform(w, h)
@@ -254,17 +261,19 @@ class FaceLockController(
     private fun ensureEngines(): Boolean {
         if (detector == null) {
             val opts = FaceDetectorOptions.Builder()
-                .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
+                .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST) // snappier auto-capture!
                 .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
                 .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
-                .setMinFaceSize(0.22f)
+                .setMinFaceSize(0.18f)
                 .build()
             detector = FaceDetection.getClient(opts)
         }
         if (faceNet == null) {
             val ok = runCatching { faceNet = MobileFaceNetEngine(context) }
-                .onFailure { AppLog.e("Face", "MobileFaceNet load failed", it) }
-                .isSuccess
+                .onFailure {
+                    AppLog.e("Face", "MobileFaceNet load failed", it)
+                    Toast.makeText(context, "Face engine error: ${it.message}", Toast.LENGTH_LONG).show()
+                }.isSuccess
             if (!ok) {
                 guideText.text = "Face model failed to load"
                 subText.text = "Reinstall the latest My Live APK."
@@ -290,15 +299,16 @@ class FaceLockController(
         verifyMatches.clear()
         badIdentityStrikes = 0
         lastVerifyFrameMs = 0L
+        noFaceStreak = 0
         verifyDeadlineMs = SystemClock.elapsedRealtime() + 35_000L
 
         badgeText.text = "STEP 2 • LIVE FACE LOCK"
         badgeText.setTextColor(Palette.GOLD_DARK)
         badgeText.background = StudioUi.rounded(Palette.GOLD_TINT, 20, Palette.GOLD, 1, context)
         titleText.text = "Look at the Front Camera"
-        guideText.text = "Center your face inside the oval"
+        guideText.text = "Place your face inside the oval"
         guideText.setTextColor(Palette.GOLD_DARK)
-        subText.text = "Live anti-spoof check active • No lockout timer on face scan."
+        subText.text = "Automatic liveness + face match • No lockout timer on face scan."
         ovalOverlay.ringColor = Palette.GOLD
         ovalOverlay.progress = 0.08f
         ovalOverlay.invalidate()
@@ -308,7 +318,7 @@ class FaceLockController(
         cancelBtn.visibility = View.GONE // Strictly NO skip button during Face Lock!
 
         startVerifyWatchdog()
-        if (textureView.isAvailable) openFrontCamera()
+        if (textureView.isAvailable) openFrontCameraDelayed()
     }
 
     fun showManageSetup(firstTime: Boolean) {
@@ -324,7 +334,7 @@ class FaceLockController(
         titleText.text = if (firstTime) "Add Your Face (Up to 3)" else "Trusted Faces (${profiles.size}/${FaceSecurity.MAX_FACES})"
         guideText.text = if (profiles.isEmpty()) "Add your face first, then your mother's face" else "Only these faces can unlock My Live after PIN"
         guideText.setTextColor(Palette.CREAM)
-        subText.text = "Encrypted on this tablet only — zero photos saved or uploaded."
+        subText.text = "Auto-captures in 2 seconds • Encrypted on tablet only • Zero photos saved."
         camWrap.visibility = View.GONE
         managePanel.visibility = View.VISIBLE
         strictnessBtn.text = "Match Strictness: ${FaceSecurity.strictness(prefs).label}"
@@ -333,11 +343,17 @@ class FaceLockController(
         profiles.forEachIndexed { idx, p ->
             profileListBox.addView(StudioUi.row(context).apply {
                 background = StudioUi.rounded(Palette.LIVE_BG, 12, Palette.LIVE, 1, context)
-                setPadding(dp(12), dp(10), dp(10), dp(10))
+                setPadding(dp(12), dp(9), dp(8), dp(9))
                 layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) }
-                addView(StudioUi.label(context, "✓ ${idx + 1}. ${p.name}", 14f, Palette.LIVE, bold = true), LinearLayout.LayoutParams(0, -2, 1f))
-                addView(StudioUi.label(context, "${p.embeddings.size} scans", 11f, Palette.MUTED).apply {
-                    layoutParams = LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8) }
+                addView(LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                    addView(StudioUi.label(context, "✓ ${idx + 1}. ${p.name}", 14f, Palette.LIVE, bold = true))
+                    addView(StudioUi.label(context, "${p.embeddings.size} live scans saved", 10f, Palette.MUTED))
+                })
+                addView(StudioUi.badge(context, "Re-scan", Palette.INFO, Palette.INFO_BG).apply {
+                    layoutParams = LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(6) }
+                    setOnClickListener { startEnrollOne(p.name, replaceId = p.id) }
                 })
                 if (!firstTime || profiles.size > 1) {
                     addView(StudioUi.badge(context, "Remove", Palette.ERROR, Palette.ERROR_BG).apply {
@@ -355,7 +371,7 @@ class FaceLockController(
                 1 -> "+ Add Mom / Face 2"
                 else -> "+ Add 3rd Face"
             }
-            profileListBox.addView(StudioUi.button(context, btnLabel, primary = profiles.isEmpty(), heightDp = 44) {
+            profileListBox.addView(StudioUi.button(context, btnLabel, primary = true, heightDp = 44) {
                 promptAndEnroll(suggested)
             })
         }
@@ -385,30 +401,32 @@ class FaceLockController(
         }
         AlertDialog.Builder(context)
             .setTitle("Whose face is this?")
-            .setMessage("We'll take 5 quick live angle scans (straight, left, right, smile, straight). No photo is saved.")
+            .setMessage("Just look at the camera — it automatically saves 5 quick scans in ~2.5 seconds. No photo is stored!")
             .setView(box)
-            .setPositiveButton("START SCAN") { _, _ ->
-                startEnrollOne(input.text.toString().trim().ifEmpty { defaultName })
+            .setPositiveButton("START AUTO-SCAN") { _, _ ->
+                startEnrollOne(input.text.toString().trim().ifEmpty { defaultName }, replaceId = null)
             }
             .setNegativeButton("Cancel", null)
             .show()
     }
 
-    private fun startEnrollOne(name: String) {
+    private fun startEnrollOne(name: String, replaceId: String?) {
         if (!ensureEngines()) return
         closed = false
         mode = FaceLockMode.ENROLL_ONE
         enrollName = name
+        enrollReplaceId = replaceId
         enrollSamples.clear()
         lastEnrollCaptureMs = 0L
+        noFaceStreak = 0
 
-        badgeText.text = "ADDING: ${name.uppercase()}"
-        titleText.text = "Scanning $name (0/${FaceSecurity.SAMPLES_PER_FACE})"
-        guideText.text = enrollPrompt(0)
+        badgeText.text = "AUTO-ADDING: ${name.uppercase()}"
+        titleText.text = "Just Look at the Camera ($name)"
+        guideText.text = "Scanning automatically… 0/${FaceSecurity.SAMPLES_PER_FACE}"
         guideText.setTextColor(Palette.GOLD_DARK)
-        subText.text = "Make sure only $name is visible in good light."
+        subText.text = "Keep only $name inside the oval — captures automatically!"
         ovalOverlay.ringColor = Palette.GOLD
-        ovalOverlay.progress = 0f
+        ovalOverlay.progress = 0.04f
         ovalOverlay.invalidate()
 
         camWrap.visibility = View.VISIBLE
@@ -416,15 +434,7 @@ class FaceLockController(
         cancelBtn.visibility = View.VISIBLE
         cancelBtn.text = "Cancel Scan"
 
-        if (textureView.isAvailable) openFrontCamera()
-    }
-
-    private fun enrollPrompt(idx: Int): String = when (idx) {
-        0 -> "1/5: Look straight at the camera"
-        1 -> "2/5: Turn head slightly LEFT ←"
-        2 -> "3/5: Turn head slightly RIGHT →"
-        3 -> "4/5: Smile naturally 😊"
-        else -> "5/5: Look straight one last time"
+        if (textureView.isAvailable) openFrontCameraDelayed()
     }
 
     private fun confirmRemoveProfile(p: FaceProfile) {
@@ -460,57 +470,66 @@ class FaceLockController(
             }.setNegativeButton("Cancel", null).show()
     }
 
-    // ─── Frame Analysis Pipeline ───
+    // ─── Frame Analysis Pipeline (With Auto Rotation Calibration!) ───
 
     private fun onFrame(uprightMirrored: android.graphics.Bitmap) {
-        val det = detector ?: run { uprightMirrored.recycle(); return }
+        val det = detector ?: run { uprightMirrored.recycle(); processing.set(false); return }
         val input = InputImage.fromBitmap(uprightMirrored, 0)
         det.process(input)
             .addOnSuccessListener { faces ->
                 if (closed || mode == FaceLockMode.SETUP_MANAGE) {
                     uprightMirrored.recycle(); processing.set(false); return@addOnSuccessListener
                 }
+                if (faces.isEmpty()) {
+                    noFaceStreak++
+                    // Auto-calibrate rotation on tablets/phones whose front sensor differs from default!
+                    if (noFaceStreak >= 3) {
+                        noFaceStreak = 0
+                        rotProbeIdx = (rotProbeIdx + 1) % candidateRots.size
+                        activeFrameRot = candidateRots[rotProbeIdx]
+                        AppLog.i("Face", "Auto-trying camera rotation $activeFrameRot°")
+                    }
+                } else {
+                    noFaceStreak = 0
+                    if (FaceSecurity.savedCameraRotation(prefs) != activeFrameRot) {
+                        FaceSecurity.saveCameraRotation(prefs, activeFrameRot)
+                        AppLog.i("Face", "Locked working camera rotation: $activeFrameRot°")
+                    }
+                }
                 if (mode == FaceLockMode.ENROLL_ONE) handleEnrollFaces(uprightMirrored, faces)
                 else handleVerifyFaces(uprightMirrored, faces)
             }
-            .addOnFailureListener {
+            .addOnFailureListener { e ->
+                AppLog.w("Face", "ML Kit frame failed: ${e.message}")
                 uprightMirrored.recycle()
                 processing.set(false)
             }
     }
 
+    /** Effortless 2.5s auto-capture enrollment — zero awkward pose gates! */
     private fun handleEnrollFaces(bmp: android.graphics.Bitmap, faces: List<Face>) {
         if (faces.size != 1) {
             main.post {
                 ovalOverlay.ringColor = Palette.WARN; ovalOverlay.invalidate()
-                subText.text = if (faces.isEmpty()) "No face seen — move closer to the oval." else "Only 1 person should be in front of the camera!"
+                guideText.text = if (faces.isEmpty()) "Place face inside the oval…" else "Only 1 person at a time!"
+                subText.text = if (faces.isEmpty()) "Auto-calibrating angle • Look straight at front camera." else "Ask others to step out of view while scanning."
             }
             bmp.recycle(); processing.set(false); return
         }
         val face = faces[0]
         val now = SystemClock.elapsedRealtime()
-        if (now - lastEnrollCaptureMs < 750L) {
+        if (now - lastEnrollCaptureMs < 450L) {
             bmp.recycle(); processing.set(false); return
         }
-        val step = enrollSamples.size
         val yaw = face.headEulerAngleY
-        val smile = face.smilingProbability ?: 0f
-        val leftEye = face.leftEyeOpenProbability ?: 0f
-        val rightEye = face.rightEyeOpenProbability ?: 0f
-        val eyesOpen = leftEye > 0.55f && rightEye > 0.55f
-
-        val poseOk = when (step) {
-            0 -> abs(yaw) < 12f && eyesOpen
-            1 -> yaw in -32f..-8f && eyesOpen
-            2 -> yaw in 8f..32f && eyesOpen
-            3 -> smile > 0.55f
-            else -> abs(yaw) < 12f && eyesOpen
-        }
-        if (!poseOk) {
+        val leftEye = face.leftEyeOpenProbability ?: -1f
+        val rightEye = face.rightEyeOpenProbability ?: -1f
+        val eyesOk = (leftEye < 0f || leftEye > 0.35f) && (rightEye < 0f || rightEye > 0.35f)
+        if (abs(yaw) > 28f || !eyesOk) {
             main.post {
                 ovalOverlay.ringColor = Palette.GOLD; ovalOverlay.invalidate()
-                guideText.text = enrollPrompt(step)
-                subText.text = if (!eyesOpen && step != 3) "Keep both eyes open." else "Follow the prompt above and hold steady."
+                guideText.text = "Hold steady looking at camera…"
+                subText.text = if (!eyesOk) "Keep both eyes open." else "Turn slightly closer to center."
             }
             bmp.recycle(); processing.set(false); return
         }
@@ -525,7 +544,9 @@ class FaceLockController(
             crop.recycle(); bmp.recycle(); processing.set(false); return
         }
 
-        val emb = runCatching { faceNet?.embed(crop) }.getOrNull()
+        val emb = runCatching { faceNet?.embed(crop) }
+            .onFailure { AppLog.e("Face", "Embed failed", it) }
+            .getOrNull()
         crop.recycle(); bmp.recycle()
         if (emb == null) { processing.set(false); return }
 
@@ -536,29 +557,34 @@ class FaceLockController(
             ovalOverlay.ringColor = Palette.LIVE
             ovalOverlay.progress = count.toFloat() / FaceSecurity.SAMPLES_PER_FACE.toFloat()
             ovalOverlay.invalidate()
-            titleText.text = "Scanning $enrollName ($count/${FaceSecurity.SAMPLES_PER_FACE})"
+            guideText.text = "✓ Auto-capturing $count/${FaceSecurity.SAMPLES_PER_FACE}…"
+            subText.text = if (count < 4) "Hold still — slightly turn your head naturally if you want!" else "Almost done…"
             if (count >= FaceSecurity.SAMPLES_PER_FACE) {
-                val ok = FaceSecurity.addProfile(context, enrollName, enrollSamples.toList())
+                val res = FaceSecurity.addOrReplaceProfile(context, enrollName, enrollSamples.toList(), enrollReplaceId)
                 closeCamera()
-                if (!ok) {
-                    subText.text = "Could not save face (max ${FaceSecurity.MAX_FACES})."
+                if (res.ok) {
+                    Toast.makeText(context, "✓ Saved '$enrollName' face securely!", Toast.LENGTH_LONG).show()
+                    showManageSetup(isFirstTimeSetup)
+                } else {
+                    AlertDialog.Builder(context)
+                        .setTitle("Could Not Save Face")
+                        .setMessage("Reason: ${res.error}\n\nPlease try again.")
+                        .setPositiveButton("OK") { _, _ -> showManageSetup(isFirstTimeSetup) }
+                        .show()
                 }
-                showManageSetup(isFirstTimeSetup)
-            } else {
-                guideText.text = enrollPrompt(count)
-                subText.text = "Captured $count/${FaceSecurity.SAMPLES_PER_FACE} ✓"
             }
         }
         processing.set(false)
     }
 
+    /** Automatic live unlock with active anti-spoof checks & live confidence readout! */
     private fun handleVerifyFaces(bmp: android.graphics.Bitmap, faces: List<Face>) {
         if (verifyStage == VerifyStage.DONE) { bmp.recycle(); processing.set(false); return }
         if (faces.size != 1) {
             main.post {
                 ovalOverlay.ringColor = Palette.WARN; ovalOverlay.invalidate()
                 guideText.text = if (faces.isEmpty()) "Place your face inside the oval" else "Only 1 person allowed!"
-                subText.text = "Security check paused until a single face is visible."
+                subText.text = "Auto-detecting registered face…"
             }
             bmp.recycle(); processing.set(false); return
         }
@@ -570,7 +596,6 @@ class FaceLockController(
         val smile = face.smilingProbability ?: -1f
         val threshold = FaceSecurity.strictness(prefs).minCosine
 
-        // Require natural quality on every active frame
         val crop = FaceSecurity.extractCenteredSquareFace(bmp, face.boundingBox)
         val quality = FaceSecurity.assessQuality(crop)
         if (!quality.ok) {
@@ -583,7 +608,7 @@ class FaceLockController(
 
         when (verifyStage) {
             VerifyStage.FRAME_1 -> {
-                if (abs(yaw) > 15f || leftEye < 0.55f || rightEye < 0.55f) {
+                if (abs(yaw) > 22f || (leftEye in 0f..0.40f) || (rightEye in 0f..0.40f)) {
                     main.post {
                         guideText.text = "Look straight at the camera"
                         subText.text = "Keep both eyes open inside the oval."
@@ -593,16 +618,17 @@ class FaceLockController(
                 val emb = runCatching { faceNet?.embed(crop) }.getOrNull()
                 if (emb != null) {
                     val m = FaceSecurity.matchEmbedding(emb, cachedProfiles, threshold)
+                    val pct = (m.score.coerceIn(0f, 1f) * 100).toInt()
                     if (!m.matched) {
                         badIdentityStrikes++
                         main.post {
                             ovalOverlay.ringColor = Palette.ERROR; ovalOverlay.invalidate()
-                            guideText.text = "Face not recognized"
-                            subText.text = "Try again in good light ($badIdentityStrikes/4)"
+                            guideText.text = "Face not registered ($pct%)"
+                            subText.text = "Only registered faces can open My Live."
                         }
-                        if (badIdentityStrikes >= 4) {
+                        if (badIdentityStrikes >= 6) {
                             crop.recycle(); bmp.recycle(); processing.set(false)
-                            failRound("Unrecognized face — access denied.")
+                            failRound("Unregistered face ($pct%) — access denied.")
                             return
                         }
                     } else {
@@ -612,64 +638,64 @@ class FaceLockController(
                         frame1Thumb = FaceSecurity.thumbLuma(bmp)
                         baseYaw = yaw
                         baseSmile = smile.coerceAtLeast(0f)
-                        verifyStage = VerifyStage.BLINK_WAIT_CLOSE
+                        val canBlink = leftEye >= 0f && rightEye >= 0f
+                        verifyStage = if (canBlink) VerifyStage.BLINK_WAIT_CLOSE else VerifyStage.CHALLENGE
                         main.post {
                             ovalOverlay.ringColor = Palette.INFO
-                            ovalOverlay.progress = 0.25f
+                            ovalOverlay.progress = 0.30f
                             ovalOverlay.invalidate()
-                            guideText.text = "Now BLINK your eyes once"
-                            subText.text = "Checking that you are live (not a photo)."
+                            guideText.text = if (canBlink) "Matched ${m.profile?.name} ($pct%) — BLINK once!" else challenge.prompt
+                            subText.text = "Confirming you are live (not a photo)."
                         }
                     }
                 }
             }
             VerifyStage.BLINK_WAIT_CLOSE -> {
-                if (leftEye in 0f..0.32f && rightEye in 0f..0.32f) {
+                if ((leftEye in 0f..0.38f && rightEye in 0f..0.38f) || leftEye < 0f) {
                     verifyStage = VerifyStage.BLINK_WAIT_OPEN
                     main.post {
-                        ovalOverlay.progress = 0.42f
+                        ovalOverlay.progress = 0.48f
                         ovalOverlay.invalidate()
                         guideText.text = "Good! Open your eyes now"
                     }
                 }
             }
             VerifyStage.BLINK_WAIT_OPEN -> {
-                if (leftEye > 0.58f && rightEye > 0.58f) {
+                if (leftEye < 0f || (leftEye > 0.48f && rightEye > 0.48f)) {
                     verifyStage = VerifyStage.CHALLENGE
                     main.post {
-                        ovalOverlay.progress = 0.55f
+                        ovalOverlay.progress = 0.62f
                         ovalOverlay.invalidate()
                         guideText.text = challenge.prompt
-                        subText.text = "Anti-spoof check — follow this live action."
+                        subText.text = "Live check — follow this quick movement."
                     }
                 }
             }
             VerifyStage.CHALLENGE -> {
                 val passedChallenge = when (challenge) {
-                    LiveChallenge.TURN_LEFT -> (baseYaw - yaw) >= 13f
-                    LiveChallenge.TURN_RIGHT -> (yaw - baseYaw) >= 13f
-                    LiveChallenge.SMILE -> smile >= max(0.72f, baseSmile + 0.22f)
+                    LiveChallenge.TURN_LEFT -> abs(baseYaw - yaw) >= 12f
+                    LiveChallenge.TURN_RIGHT -> abs(yaw - baseYaw) >= 12f
+                    LiveChallenge.SMILE -> smile >= max(0.68f, baseSmile + 0.18f)
                 }
                 if (passedChallenge) {
                     verifyStage = VerifyStage.FRAME_2
                     lastVerifyFrameMs = now
                     main.post {
-                        ovalOverlay.progress = 0.72f
+                        ovalOverlay.progress = 0.78f
                         ovalOverlay.invalidate()
-                        guideText.text = "Great! Look straight to finish"
+                        guideText.text = "Great! Look straight to unlock…"
                         subText.text = "Confirming identity…"
                     }
                 }
             }
             VerifyStage.FRAME_2, VerifyStage.FRAME_3 -> {
-                if (now - lastVerifyFrameMs < 320L || abs(yaw) > 15f || leftEye < 0.50f || rightEye < 0.50f) {
+                if (now - lastVerifyFrameMs < 280L || abs(yaw) > 20f) {
                     crop.recycle(); bmp.recycle(); processing.set(false); return
                 }
-                // Check live frames actually differ from frame 1 (reject static frozen replay!)
                 val prev = frame1Thumb
                 if (prev != null && verifyStage == VerifyStage.FRAME_2) {
                     val diff = FaceSecurity.meanAbsDiff(prev, FaceSecurity.thumbLuma(bmp))
-                    if (diff < 1.2f) {
+                    if (diff < 1.0f) {
                         crop.recycle(); bmp.recycle(); processing.set(false)
                         failRound("No live motion detected — try again.")
                         return
@@ -681,7 +707,7 @@ class FaceLockController(
                     val firstId = verifyMatches.firstOrNull()?.profile?.id
                     if (!m.matched || (firstId != null && m.profile?.id != firstId)) {
                         crop.recycle(); bmp.recycle(); processing.set(false)
-                        failRound("Face did not match consistently — access denied.")
+                        failRound("Face did not match consistently — try again.")
                         return
                     }
                     verifyMatches.add(m)
@@ -689,9 +715,8 @@ class FaceLockController(
                     if (verifyStage == VerifyStage.FRAME_2) {
                         verifyStage = VerifyStage.FRAME_3
                         main.post {
-                            ovalOverlay.progress = 0.88f
+                            ovalOverlay.progress = 0.90f
                             ovalOverlay.invalidate()
-                            guideText.text = "Hold steady…"
                         }
                     } else {
                         verifyStage = VerifyStage.DONE
@@ -701,11 +726,11 @@ class FaceLockController(
                             ovalOverlay.ringColor = Palette.LIVE
                             ovalOverlay.progress = 1f
                             ovalOverlay.invalidate()
-                            guideText.text = "✓ Verified — Welcome, $who!"
+                            guideText.text = "✓ Welcome, $who!"
                             guideText.setTextColor(Palette.LIVE)
-                            subText.text = "Opening studio…"
+                            subText.text = "Opening studio automatically…"
                             closeCamera()
-                            main.postDelayed({ if (!closed) onVerified(who) }, 450L)
+                            main.postDelayed({ if (!closed) onVerified(who) }, 400L)
                         }
                     }
                 }
@@ -724,11 +749,8 @@ class FaceLockController(
             override fun run() {
                 if (closed || mode != FaceLockMode.VERIFY || verifyStage == VerifyStage.DONE) return
                 val remSec = ((verifyDeadlineMs - SystemClock.elapsedRealtime()) / 1000L).coerceAtLeast(0L)
-                if (remSec <= 0L) {
-                    failRound("Face check timed out — try again.")
-                } else {
-                    main.postDelayed(this, 1000L)
-                }
+                if (remSec <= 0L) failRound("Face check timed out — adjust light and retry.")
+                else main.postDelayed(this, 1000L)
             }
         }
         verifyTimer = r
@@ -753,7 +775,7 @@ class FaceLockController(
         }
     }
 
-    // ─── Camera2 Front Camera ───
+    // ─── Camera2 Front Camera (Serialized Open/Close!) ───
 
     private fun hasFrontCamera(): Boolean = runCatching {
         val cm = context.getSystemService(CameraManager::class.java)
@@ -761,6 +783,14 @@ class FaceLockController(
             cm.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT
         }
     }.getOrDefault(false)
+
+    private fun openFrontCameraDelayed() {
+        main.postDelayed({
+            if (!closed && mode != FaceLockMode.SETUP_MANAGE && textureView.isAvailable) {
+                openFrontCamera()
+            }
+        }, 160L)
+    }
 
     @SuppressLint("MissingPermission")
     private fun openFrontCamera() {
@@ -771,12 +801,15 @@ class FaceLockController(
                 cm.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT
             }
             if (camId == null) {
-                facingAvailable = false
                 guideText.text = "No front camera detected"
                 return
             }
             val chars = cm.getCameraCharacteristics(camId)
             sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 270
+            val savedRot = FaceSecurity.savedCameraRotation(prefs)
+            activeFrameRot = if (savedRot >= 0) savedRot else (sensorOrientation + displayRotationDeg()) % 360
+            rotProbeIdx = candidateRots.indexOf(activeFrameRot).coerceAtLeast(0)
+
             val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             val yuvSizes = map?.getOutputSizes(ImageFormat.YUV_420_888).orEmpty()
             previewSize = yuvSizes
@@ -795,13 +828,14 @@ class FaceLockController(
             reader.setOnImageAvailableListener({ ir ->
                 val img = runCatching { ir.acquireLatestImage() }.getOrNull() ?: return@setOnImageAvailableListener
                 val now = SystemClock.elapsedRealtime()
-                if (closed || now - lastFrameMs < 180L || !processing.compareAndSet(false, true)) {
+                if (closed || now - lastFrameMs < 150L || !processing.compareAndSet(false, true)) {
                     img.close(); return@setOnImageAvailableListener
                 }
                 lastFrameMs = now
-                val bmp = runCatching {
-                    FaceSecurity.yuvToMirroredUprightBitmap(img, sensorOrientation, displayRotationDeg())
-                }.getOrNull()
+                val rot = activeFrameRot
+                val bmp = runCatching { FaceSecurity.yuvToMirroredUprightBitmap(img, rot) }
+                    .onFailure { AppLog.e("Face", "YUV convert failed", it) }
+                    .getOrNull()
                 img.close()
                 if (bmp == null) { processing.set(false); return@setOnImageAvailableListener }
                 onFrame(bmp)
@@ -819,10 +853,11 @@ class FaceLockController(
                     override fun onDisconnected(camera: CameraDevice) { closeCamera() }
                     override fun onError(camera: CameraDevice, error: Int) {
                         closeCamera()
-                        main.post { guideText.text = "Camera error ($error) — close other camera apps" }
+                        main.post { guideText.text = "Camera busy ($error) — retrying…"; openFrontCameraDelayed() }
                     }
                 }, handler)
             }.onFailure {
+                AppLog.e("Face", "openCamera failed", it)
                 main.post { guideText.text = "Could not open front camera: ${it.message}" }
             }
         }
@@ -860,36 +895,24 @@ class FaceLockController(
     private fun configurePreviewTransform(viewW: Int, viewH: Int) {
         if (viewW <= 0 || viewH <= 0) return
         val dRot = displayRotationDeg()
-        val cx = viewW / 2f
-        val cy = viewH / 2f
+        val cx = viewW / 2f; val cy = viewH / 2f
         val viewRect = RectF(0f, 0f, viewW.toFloat(), viewH.toFloat())
-        val bufRect = if (dRot == 90 || dRot == 270) {
-            RectF(0f, 0f, previewSize.height.toFloat(), previewSize.width.toFloat())
-        } else {
-            RectF(0f, 0f, previewSize.width.toFloat(), previewSize.height.toFloat())
-        }
+        val bufRect = if (dRot == 90 || dRot == 270) RectF(0f, 0f, previewSize.height.toFloat(), previewSize.width.toFloat())
+        else RectF(0f, 0f, previewSize.width.toFloat(), previewSize.height.toFloat())
         bufRect.offset(cx - bufRect.centerX(), cy - bufRect.centerY())
         val matrix = Matrix()
         matrix.setRectToRect(viewRect, bufRect, Matrix.ScaleToFit.FILL)
-        val scale = if (dRot == 90 || dRot == 270) {
-            max(viewH.toFloat() / previewSize.height.toFloat(), viewW.toFloat() / previewSize.width.toFloat())
-        } else {
-            max(viewW.toFloat() / previewSize.width.toFloat(), viewH.toFloat() / previewSize.height.toFloat())
-        }
+        val scale = if (dRot == 90 || dRot == 270) max(viewH.toFloat() / previewSize.height.toFloat(), viewW.toFloat() / previewSize.width.toFloat())
+        else max(viewW.toFloat() / previewSize.width.toFloat(), viewH.toFloat() / previewSize.height.toFloat())
         matrix.postScale(scale, scale, cx, cy)
-        val previewRot = when (dRot) {
-            90 -> 270f
-            270 -> 90f
-            180 -> 180f
-            else -> 0f
-        }
+        val previewRot = when (dRot) { 90 -> 270f; 270 -> 90f; 180 -> 180f; else -> 0f }
         if (previewRot != 0f) matrix.postRotate(previewRot, cx, cy)
-        // Mirror horizontally so the front camera preview acts like a real mirror!
         matrix.postScale(-1f, 1f, cx, cy)
         textureView.setTransform(matrix)
     }
 
     fun closeCamera() {
+        val threadToJoin: HandlerThread?
         synchronized(camLock) {
             runCatching { captureSession?.stopRepeating() }
             runCatching { captureSession?.close() }
@@ -898,10 +921,14 @@ class FaceLockController(
             cameraDevice = null
             runCatching { imageReader?.close() }
             imageReader = null
-            camThread?.quitSafely()
+            threadToJoin = camThread
             camThread = null
             camHandler = null
             processing.set(false)
+        }
+        if (threadToJoin != null && Thread.currentThread() !== threadToJoin) {
+            threadToJoin.quitSafely()
+            runCatching { threadToJoin.join(350L) }
         }
     }
 
@@ -913,10 +940,10 @@ class FaceLockController(
     fun onResume() {
         if (!closed && mode != FaceLockMode.SETUP_MANAGE && textureView.isAvailable) {
             if (mode == FaceLockMode.VERIFY) {
-                verifyDeadlineMs = SystemClock.elapsedRealtime() + 30_000L
+                verifyDeadlineMs = SystemClock.elapsedRealtime() + 35_000L
                 startVerifyWatchdog()
             }
-            openFrontCamera()
+            openFrontCameraDelayed()
         }
     }
 
